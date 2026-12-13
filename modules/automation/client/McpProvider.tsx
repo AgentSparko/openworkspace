@@ -1,22 +1,42 @@
-import { SIGNED_IN_ROUTE } from "@open-workspace/automation-contracts/connectors";
+import { useState } from "react";
+import { mcpProviders, SIGNED_IN_ROUTE } from "@open-workspace/automation-contracts/connectors";
+import { artworkIcon } from "@open-workspace/client-core/ui/symbol";
 import { useT } from "@open-workspace/client-core/i18n";
+import sprite from "./provider-marks.svg?no-inline";
 
-// Only addresses are shared. Each deployment registers its own OAuth client.
-const providers = [
-  { name: "GitHub", address: "https://api.githubcopilot.com/mcp/" },
-  { name: "Salesforce", address: "https://api.salesforce.com/platform/mcp/v1/platform/sobject-reads" },
-  { name: "HubSpot", address: "https://mcp.hubspot.com" },
-];
+const marks = new Map(mcpProviders.map(provider => [provider.id, artworkIcon(sprite, "mcp-" + provider.id)]));
 
-export function McpProvider({ value, onSelect }: { value: string; onSelect(name: string, address: string): void }) {
+export function ProviderMark({ id, size = 28 }: { id?: string; size?: number }) {
+  const Mark = id && marks.get(id);
+  return Mark ? <Mark className="cn-provider-mark" size={size}/> : null;
+}
+
+/** An edited address or a custom server always requires explicit client details. */
+export function useMcpRegistration(provider: string, address: string) {
   const t = useT();
+  const [manual, setManual] = useState(false);
+  const available = mcpProviders.some(item => item.name === provider && item.address === address.trim() && item.registrationOrigin);
+  return {
+    automatic: available && !manual,
+    reset: () => setManual(false),
+    choice: available && <label className="fl-conn-check">
+      <input type="checkbox" checked={!manual} onChange={event => setManual(!event.target.checked)}/>
+      {t("flows.connectors.autoRegister")}
+    </label>,
+  };
+}
+
+export function McpProvider({ value, address, onSelect }: { value: string; address: string; onSelect(name: string, address: string): void }) {
+  const t = useT();
+  const selected = mcpProviders.find(item => item.name === value && item.address === address.trim());
   return <label className="fl-conn-field">{t("flows.connectors.provider")}
+    {selected && <ProviderMark id={selected.id} size={24}/>}
     <select value={value} onChange={event => {
-      const provider = providers.find(item => item.name === event.target.value);
+      const provider = mcpProviders.find(item => item.name === event.target.value);
       onSelect(provider?.name ?? "", provider?.address ?? "");
     }}>
       <option value="">{t("flows.connectors.customServer")}</option>
-      {providers.map(provider => <option key={provider.name}>{provider.name}</option>)}
+      {mcpProviders.map(provider => <option key={provider.name}>{provider.name}</option>)}
     </select>
   </label>;
 }

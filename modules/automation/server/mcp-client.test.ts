@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mcpProviderFor, mcpProviders } from "@open-workspace/automation-contracts/connectors";
 import { WorkspaceError } from "@open-workspace/core/errors";
 import { createMcpClient } from "./mcp-client.ts";
 import { outsideRecords } from "./outside-records.ts";
@@ -82,4 +83,49 @@ test("record citations use stable external ids and public navigation links", () 
     { label: "Renewal", recordId: "41", href: "https://crm.example/deals/41" },
     { label: "Renewal", recordId: "S-7" },
   ]);
+});
+
+test("each built-in MCP service is recognized after its address is serialized for storage", () => {
+  for (const provider of mcpProviders) {
+    const address = URL.parse(provider.address)!.href;
+    assert.equal(mcpProviderFor({ kind: "mcp", address })?.id, provider.id);
+  }
+});
+
+test("a built-in MCP service registers a public client with only the workspace callback", async () => {
+  const origin = "https://mcp.notion.com";
+  const address = origin + "/mcp";
+  const callback = "https://workspace.example/workspace-api/automation/connectors/signed-in";
+  let registration = origin + "/register";
+  let methods = ["none"];
+  const posted: { url: string; body: unknown }[] = [];
+  const client = createMcpClient({
+    rules: async () => ({ privateNetworks: false, loopback: false }),
+    transport: async request => {
+      const json = (body: object) => ({ status: 200, text: JSON.stringify(body), headers: { "content-type": "application/json" }, truncated: false });
+      if (request.method === "POST") {
+        posted.push({ url: request.url, body: JSON.parse(request.body!) });
+        return json({ client_id: "registered", redirect_uris: [callback], token_endpoint_auth_method: "none" });
+      }
+      if (request.url.includes("oauth-protected-resource")) return json({ resource: address, authorization_servers: [origin] });
+      return json({
+        issuer: origin, authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token",
+        response_types_supported: ["code"], code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: methods, registration_endpoint: registration,
+      });
+    },
+  });
+  assert.equal(await client.registerPublicClient(address, callback), "registered");
+  assert.deepEqual(posted, [{ url: registration, body: {
+    client_name: "Open Workspace", redirect_uris: [callback], grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"], token_endpoint_auth_method: "none",
+  } }]);
+  await assert.rejects(client.registerPublicClient(address + "?other", callback), /requires an OAuth client ID/);
+  await assert.rejects(client.registerPublicClient("https://api.githubcopilot.com/mcp/", callback), /requires an OAuth client ID/);
+  methods = ["client_secret_post"];
+  await assert.rejects(client.registerPublicClient(address, callback), /Automatic registration failed/);
+  methods = ["none"];
+  registration = "https://other.example/register";
+  await assert.rejects(client.registerPublicClient(address, callback), /Automatic registration failed/);
+  assert.equal(posted.length, 1);
 });
