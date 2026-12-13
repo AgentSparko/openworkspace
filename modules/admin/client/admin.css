@@ -1,5 +1,5 @@
 /* Google Admin's sections with the Cloud console's continuous header and rail (docs/ui/admin.md). */
-.ad-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+.ad-shell { display: flex; flex-direction: column; height: var(--ow-frame-height, 100dvh); min-height: 0; }
 .ad-body { display: flex; flex: 1; min-height: 0; }
 .ad-nav { width: 272px; flex: none; padding-block: 8px 24px; padding-inline-end: 16px; overflow-y: auto; scrollbar-width: thin; }
 .ad-nav h2 { display: flex; align-items: center; gap: 16px; margin: 0; font: inherit; }
@@ -19,16 +19,17 @@
 .ad-nav-section[open] { padding-bottom: 4px; }
 .ad-nav :is(summary, a):hover { background: var(--ow-color-state-hover); }
 .ph .ad-nav :is(summary, a):focus-visible { outline-offset: -2px; }
-.ad-nav a[aria-current="page"], .ad-nav details:has(a[aria-current="page"]) > summary {
-  color: var(--ow-color-on-primary-container); font-weight: var(--ow-font-weight-medium);
-}
 .ad-nav a[aria-current="page"], .ad-nav details:not([open]):has(a[aria-current="page"]) > summary {
+  color: var(--ow-color-on-primary-container); font-weight: var(--ow-font-weight-medium);
   background: color-mix(in srgb, var(--ow-color-primary-container) 65%, var(--ow-color-surface-tonal));
+}
+.ad-nav details[open]:has(a[aria-current="page"]) > summary {
+  color: var(--ow-color-primary); font-weight: var(--ow-font-weight-medium);
 }
 .ad-nav a[aria-current="page"]::before {
   content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 4px; background: currentColor;
 }
-.ad-main { container: admin-content / inline-size; flex: 1; min-width: 0; overflow-y: auto; padding: 24px 32px 48px; background: var(--ow-color-surface); color: var(--ow-color-on-surface); }
+.ad-main { container: admin-content / inline-size; flex: 1; min-width: 0; overflow-y: auto; padding: 24px 32px 48px; background: var(--ow-color-content); color: var(--ow-color-on-surface); }
 :root:not([data-form-factor="mobile"]) .ad-shell:not(.ad-full-page) {
   background: var(--ow-color-surface-tonal);
   .ph-bar { flex: none; border-bottom: none; }

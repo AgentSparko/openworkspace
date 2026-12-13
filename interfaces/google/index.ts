@@ -1,8 +1,11 @@
 import { INTERFACE_CONTRACT, type InterfacePack } from "@open-workspace/client-core/interface";
 import { navigation } from "./arrange/navigation";
+import { AppShell } from "./frames/AppShell";
 import { EditorFrame } from "./frames/EditorFrame";
 import { HomeFrame } from "./frames/HomeFrame";
+import { PageSurface } from "./frames/PageSurface";
 import { ShellBarFrame } from "./frames/ShellBarFrame";
+import previewUrl from "./preview.svg?no-inline";
 import productSprite from "./product-marks.svg?no-inline";
 import { tokens } from "./tokens";
 
@@ -39,7 +42,15 @@ export const google: InterfacePack = {
       knowledge: () => import("./skin/knowledge.css"),
     },
   },
-  frames: { bar: ShellBarFrame, editor: EditorFrame, home: HomeFrame },
+  capabilities: {
+    fileFrameOwnsWorkspacePlaces: true,
+    railIconStyle: "product",
+    persistentChrome: false,
+  },
+  defaultPalette: "default",
+  palettes: [{ id: "default", label: "Default", swatch: "#0b57d0", darkSwatch: "#a8c7fa" }],
+  preview: previewUrl,
+  frames: { appShell: AppShell, pageSurface: PageSurface, bar: ShellBarFrame, editor: EditorFrame, home: HomeFrame },
   icons: {
     family: "Material Symbols",
     style: "outlined",

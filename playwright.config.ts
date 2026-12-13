@@ -1,7 +1,10 @@
 import type { PlaywrightTestProject } from "@playwright/test";
 import { defineConfig } from "@playwright/test";
 
-const baseURL = "http://127.0.0.1:4382";
+const previewPort = Number(process.env.PLAYWRIGHT_PREVIEW_PORT ?? 4382);
+const accountsPort = Number(process.env.PLAYWRIGHT_ACCOUNTS_PORT ?? 3012);
+const accountsPreviewPort = Number(process.env.PLAYWRIGHT_ACCOUNTS_PREVIEW_PORT ?? 4383);
+const baseURL = `http://127.0.0.1:${previewPort}`;
 const desktopViewport = { width: 1440, height: 900 };
 const desktopProjects = {
   chrome: { name: "chrome", use: { browserName: "chromium", channel: "chrome", viewport: desktopViewport } },
@@ -74,6 +77,8 @@ const accountsDatabase = ((): Record<string, string> => {
   address.pathname = `${address.pathname}_accounts`;
   return { WORKSPACE_DATABASE_URL: address.toString() };
 })();
+const e2ePackEnv = process.env.WORKSPACE_E2E_PACK ? { WORKSPACE_INTERFACE_PACK: process.env.WORKSPACE_E2E_PACK } : {};
+const reuseServer = !process.env.CI && !process.env.WORKSPACE_E2E_PACK;
 export default defineConfig({
   testDir: "./tests",
   // Tests within one shard share its servers and database, so their workspace changes run in sequence.
@@ -91,18 +96,18 @@ export default defineConfig({
   projects: selectedProjects(),
   webServer: [
     {
-      command: "pnpm preview --host 127.0.0.1 --port 4382 --strictPort",
+      command: `pnpm preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
       url: baseURL,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: !process.env.CI && !process.env.PLAYWRIGHT_PREVIEW_PORT,
     },
     // The workspace server converts Office files; the preview proxies its routes.
     {
       // The tests empty the workspace before each case; only a server started for them lets them.
       command: "pnpm serve",
       // Sites' pages come from an origin apart from the page's (tests/sites.spec.ts): another host name for this server.
-      env: { WORKSPACE_DATA: ".data/test-workspace", WORKSPACE_TESTING: "1", WORKSPACE_WORKER_INTERVAL: "200", WORKSPACE_URL: baseURL, WORKSPACE_SITES_ORIGIN: "http://localhost:3010" },
+      env: { WORKSPACE_DATA: ".data/test-workspace", WORKSPACE_TESTING: "1", WORKSPACE_WORKER_INTERVAL: "200", WORKSPACE_URL: baseURL, WORKSPACE_SITES_ORIGIN: "http://localhost:3010", ...e2ePackEnv },
       url: "http://127.0.0.1:3010/workspace-api/server",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: reuseServer,
     },
     // tests/accounts.spec.ts: a stand-in for a company directory, a second workspace server that signs people
     // in with it and keeps its data apart, and the page in front of that server. That server also keeps accounts
@@ -128,22 +133,23 @@ export default defineConfig({
         ? "pnpm --silent admin:first hedy@example.com > NUL 2>&1 & pnpm serve"
         : "pnpm --silent admin:first hedy@example.com > /dev/null 2>&1; pnpm serve",
       env: {
-        PORT: "3012", WORKSPACE_DATA: ".data/test-accounts", WORKSPACE_TESTING: "1", WORKSPACE_WORKER_INTERVAL: "200", WORKSPACE_AUTH: "accounts", WORKSPACE_URL: "http://127.0.0.1:4383",
-        WORKSPACE_SITES_ORIGIN: "http://localhost:3012",
+        PORT: String(accountsPort), WORKSPACE_DATA: ".data/test-accounts", WORKSPACE_TESTING: "1", WORKSPACE_WORKER_INTERVAL: "200", WORKSPACE_AUTH: "accounts", WORKSPACE_URL: `http://127.0.0.1:${accountsPreviewPort}`,
+        WORKSPACE_SITES_ORIGIN: `http://localhost:${accountsPort}`,
+        ...e2ePackEnv,
         ...accountsDatabase,
         ...(process.env.PLAYWRIGHT_ACCOUNTS_S3_BUCKET ? { WORKSPACE_S3_BUCKET: process.env.PLAYWRIGHT_ACCOUNTS_S3_BUCKET } : {}),
         WORKSPACE_OIDC_ISSUER: "http://127.0.0.1:3011", WORKSPACE_OIDC_CLIENT_ID: "workspace", WORKSPACE_OIDC_CLIENT_SECRET: "only-for-tests",
         WORKSPACE_OIDC_NAME: "Test directory", WORKSPACE_OIDC_DOMAINS: "example.com",
         WORKSPACE_CHAT_MATRIX_URL: "http://127.0.0.1:3013", WORKSPACE_CHAT_MATRIX_JWT_KEY: "only-for-tests-chat-key",
       },
-      url: "http://127.0.0.1:3012/workspace-api/server",
-      reuseExistingServer: !process.env.CI,
+      url: `http://127.0.0.1:${accountsPort}/workspace-api/server`,
+      reuseExistingServer: reuseServer && !process.env.PLAYWRIGHT_ACCOUNTS_PORT,
     },
     {
-      command: "pnpm preview --host 127.0.0.1 --port 4383 --strictPort",
-      env: { WORKSPACE_SERVER: "http://127.0.0.1:3012" },
-      url: "http://127.0.0.1:4383",
-      reuseExistingServer: !process.env.CI,
+      command: `pnpm preview --host 127.0.0.1 --port ${accountsPreviewPort} --strictPort`,
+      env: { WORKSPACE_SERVER: `http://127.0.0.1:${accountsPort}` },
+      url: `http://127.0.0.1:${accountsPreviewPort}`,
+      reuseExistingServer: !process.env.CI && !process.env.PLAYWRIGHT_ACCOUNTS_PREVIEW_PORT,
     },
   ],
 });

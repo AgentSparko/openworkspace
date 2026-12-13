@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { useSession } from "@open-workspace/client-core/account";
 import type { AppPageProps } from "@open-workspace/client-core/apps";
-import { ProductBar } from "@open-workspace/client-core/home/bar";
+import { PageSurface } from "@open-workspace/client-core/frames/PageSurface";
 import { useLocale, useT } from "@open-workspace/client-core/i18n";
+import { currentPack } from "@open-workspace/client-core/interface";
 import { errorText } from "@open-workspace/client-core/shell";
+import { IconButton } from "@open-workspace/client-core/ui/IconButton";
 import { PeoplePicker } from "@open-workspace/client-core/people/PeoplePicker";
 import {
   Check, CircleCheckBig, Clock3, Copy, ExternalLink, LayoutTemplate, Plus, Send, Settings, X,
@@ -167,19 +169,28 @@ export default function Approvals({ app, route }: AppPageProps) {
     if (isTemplatesRoute || detailId) go("#/approvals");
   }
 
+  const headerAction = currentPack()?.capabilities?.sidebarActionStyle === "header";
   return (
-    <div className="ph ap-page">
-      <ProductBar app={app} />
-      <div className="ap-layout">
+    <PageSurface
+      mode="workspace"
+      app={app}
+      className="ph ap-page"
+      chrome={{ bodyClassName: "ap-layout" }}
+      sidebarAction={headerAction ? (
+        <IconButton icon={Plus} size="sm" label={t("approvals.nav.newRequest")} onClick={() => setNewModalTemplateId("")}/>
+      ) : undefined}
+      sidebar={(
         <nav className="ap-nav" aria-label={t("approvals.nav.label")}>
-          <button
-            type="button"
-            className="ap-create"
-            onClick={() => setNewModalTemplateId("")}
-          >
-            <Plus size={20} />
-            <span>{t("approvals.nav.newRequest")}</span>
-          </button>
+          {!headerAction && (
+            <button
+              type="button"
+              className="ap-create"
+              onClick={() => setNewModalTemplateId("")}
+            >
+              <Plus size={20} />
+              <span>{t("approvals.nav.newRequest")}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -243,7 +254,33 @@ export default function Approvals({ app, route }: AppPageProps) {
             <span>{t("approvals.nav.delegations")}</span>
           </button>
         </nav>
+      )}
+      overlays={<>
+        {newModalTemplateId !== null && (
+          <RequestModal
+            templates={templates}
+            onOpenTemplates={canManage ? () => {
+              setNewModalTemplateId(null);
+              go("#/approvals/templates");
+            } : undefined}
+            initialTemplateId={newModalTemplateId || undefined}
+            onClose={() => setNewModalTemplateId(null)}
+            onCreated={(created) => {
+              setNewModalTemplateId(null);
+              refreshAll();
+              go(`#/approvals/${encodeURIComponent(created.id)}`);
+            }}
+          />
+        )}
 
+        {delegationOpen && (
+          <DelegationModal
+            templates={templates}
+            onClose={() => setDelegationOpen(false)}
+          />
+        )}
+      </>}
+    >
         <main className="ap-panel">
           {detailId ? (
             <RequestDetail
@@ -440,31 +477,6 @@ export default function Approvals({ app, route }: AppPageProps) {
             </>
           )}
         </main>
-      </div>
-
-      {newModalTemplateId !== null && (
-        <RequestModal
-          templates={templates}
-          onOpenTemplates={canManage ? () => {
-            setNewModalTemplateId(null);
-            go("#/approvals/templates");
-          } : undefined}
-          initialTemplateId={newModalTemplateId || undefined}
-          onClose={() => setNewModalTemplateId(null)}
-          onCreated={(created) => {
-            setNewModalTemplateId(null);
-            refreshAll();
-            go(`#/approvals/${encodeURIComponent(created.id)}`);
-          }}
-        />
-      )}
-
-      {delegationOpen && (
-        <DelegationModal
-          templates={templates}
-          onClose={() => setDelegationOpen(false)}
-        />
-      )}
-    </div>
+    </PageSurface>
   );
 }

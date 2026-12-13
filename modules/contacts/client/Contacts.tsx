@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "@open-workspace/client-core/account";
 import type { AppPageProps } from "@open-workspace/client-core/apps";
 import { callCapability } from "@open-workspace/client-core/capabilities";
-import { ProductBar } from "@open-workspace/client-core/home/bar";
+import { PageSurface, SurfaceSearchBox } from "@open-workspace/client-core/frames/PageSurface";
 import { useLocale, useT } from "@open-workspace/client-core/i18n";
+import { currentPack } from "@open-workspace/client-core/interface";
 import { PeoplePicker, type PickerEntry } from "@open-workspace/client-core/people/PeoplePicker";
 import { PersonName } from "@open-workspace/client-core/people/PersonCard";
-import { errorText, Modal } from "@open-workspace/client-core/shell";
+import { errorText, Modal, Popover } from "@open-workspace/client-core/shell";
 import {
   ChevronDown, Menu, RotateCcw, Star, Building, ChevronLeft, CloudUpload, Contact as ContactIcon, Copy, Download, Merge, Pencil, Plus, Smartphone, Tag, Trash2, UserPlus, Users, X,
 } from "@open-workspace/client-core/ui/icons";
@@ -434,9 +435,10 @@ export default function Contacts({ app, route }: AppPageProps) {
     : section === "external" ? t("contacts.external.title")
     : t("contacts.mergeFix.title");
 
-  const navigation = <nav className="ct-nav" aria-label={t("contacts.title")}>
-        <div className="ct-create-group"><button className="ct-create" onClick={() => open("create")}><Plus size={24}/>{t("contacts.create")}</button>
-          <button className="ct-create-more" aria-label={t("contacts.createMany")} title={t("contacts.createMany")} onClick={() => open("createMany")}><ChevronDown size={18}/></button></div>
+  const headerAction = currentPack()?.capabilities?.sidebarActionStyle === "header";
+  const renderNavigation = (includeCreateFab: boolean) => <nav className="ct-nav" aria-label={t("contacts.title")}>
+        {includeCreateFab && <div className="ct-create-group"><button className="ct-create" onClick={() => open("create")}><Plus size={24}/>{t("contacts.create")}</button>
+          <button className="ct-create-more" aria-label={t("contacts.createMany")} title={t("contacts.createMany")} onClick={() => open("createMany")}><ChevronDown size={18}/></button></div>}
         <button className={section === "contacts" && !activeLabelId ? "ct-home" : ""} onClick={() => { switchSection("contacts"); setQuery(""); }}>
           <ContactIcon size={20} filled={section === "contacts" && !activeLabelId}/>{t("contacts.title")}
         </button>
@@ -474,15 +476,26 @@ export default function Contacts({ app, route }: AppPageProps) {
           <button type="button" className="ct-icon-btn small" aria-label={t("contacts.labels.delete")} onClick={() => open({ kind: "deleteLabel", label })}><Trash2 size={14}/></button>
         </div>)}
       </nav>;
-  return <div className="ph ct-page">
-    <ProductBar app={app} drawer={<button className="ct-nav-toggle" aria-label={t("contacts.navigation")} onClick={() => setDrawer(true)}><Menu/></button>} search={{ label: t("contacts.search"), value: query, onChange: value => { setChosen([]); setQuery(value); leaveDetail(); setError(""); } }}/>
-    <main className="ct-layout">
-      <div className="ct-sidebar">{navigation}</div>
+  return <PageSurface
+    mode="workspace"
+    app={app}
+    className="ph ct-page"
+    barLeading={<button className="ct-nav-toggle" aria-label={t("contacts.navigation")} onClick={() => setDrawer(true)}><Menu/></button>}
+    barSearch={<SurfaceSearchBox label={t("contacts.search")} value={query} onChange={value => { setChosen([]); setQuery(value); leaveDetail(); setError(""); }}/>}
+    sidebarAction={headerAction ? (
+      <Popover label={t("contacts.create")} align="start" icon={<Plus size={18}/>}>
+        <button type="button" onClick={() => open("create")}><Plus size={18}/>{t("contacts.create")}</button>
+        <button type="button" onClick={() => open("createMany")}><UserPlus size={18}/>{t("contacts.createMany")}</button>
+      </Popover>
+    ) : undefined}
+    sidebar={<div className="ct-sidebar">{renderNavigation(!headerAction)}</div>}
+    chrome={{ bodyClassName: "ct-layout" }}
+    overlays={<>
       {drawer && <Modal className="ct-modal ct-drawer" labelledBy="ct-drawer-title" onClose={() => setDrawer(false)}>
-        <header><h2 id="ct-drawer-title">{t("contacts.navigation")}</h2><button aria-label={t("contacts.cancel")} onClick={() => setDrawer(false)}><X/></button></header>{navigation}</Modal>}
-
-
-      <section className="ct-panel">
+        <header><h2 id="ct-drawer-title">{t("contacts.navigation")}</h2><button aria-label={t("contacts.cancel")} onClick={() => setDrawer(false)}><X/></button></header>{renderNavigation(true)}</Modal>}
+    </>}
+  >
+      <main className="ct-panel">
         {!modal && error && <p role="alert">{error}</p>}
         {notice && <div role="status" className="ct-notice">{notice}
           {undoSave && <button disabled={busy} onClick={() => void change(undoSavedContact)}>{t("contacts.undo")}</button>}
@@ -678,8 +691,6 @@ export default function Contacts({ app, route }: AppPageProps) {
             {loading && <p role="status">{t("contacts.loading")}</p>}
           </>}
         </>}
-      </section>
-    </main>
 
     {(modal === "create" || modal === "edit") && <ContactEditor contact={modal === "edit" ? selected : undefined} labels={labels} busy={busy} error={error} onClose={close} onSave={save}/>}
 
@@ -787,5 +798,6 @@ export default function Contacts({ app, route }: AppPageProps) {
         <button className="ct-primary" disabled={busy} onClick={() => void change(confirm)}>
           {t(modal === "delete" ? "contacts.delete" : "contacts.merge")}</button></footer>
     </Modal>}
-  </div>;
+      </main>
+  </PageSurface>;
 }

@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
  * against: the built page, and the workspace server that keeps the files.
  */
 
-export const navigation = (page: Page, name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
+export const navigation = (page: Page, name: string) => page.getByRole("navigation", { name: "Main menu" }).getByRole("link", { name, exact: true });
 /** A link of the Drive side column. */
 export const side = (page: Page, name: string) => page.getByRole("navigation", { name: "Drive" }).getByRole("link", { name, exact: true });
 /** A file or folder in Drive's grid layout. One click selects it and a double click opens it, as in Google Drive. */
@@ -34,9 +34,38 @@ export const startEmpty = async ({ request }: { request: APIRequestContext }) =>
   await clearAttention(request);
 };
 
-/** Goes from Drive to a product's home page through the apps launcher. */
+const PRODUCT_ROUTES: Record<string, string> = {
+  Drive: "#/", Docs: "#/doc", "Smart Docs": "#/smartdoc", Sheets: "#/sheet", Slides: "#/slide",
+  "Smart Tables": "#/base", Whiteboard: "#/board", PDF: "#/pdf", Forms: "#/forms",
+  Chat: "#/chat", Mail: "#/mail", Calendar: "#/calendar", Meet: "#/meet", Contacts: "#/contacts",
+  Groups: "#/groups", Flows: "#/flows", Decisions: "#/decisions", Sites: "#/sites", Admin: "#/admin",
+};
+
+/** Goes from Drive to a product's home page through the active interface pack's workspace navigation. */
 export async function openProduct(page: Page, name: string) {
   await page.goto("/");
+  const rail = page.getByTestId("slack-rail");
+  if (await rail.count()) {
+    if (name === "Admin") {
+      const topAdmin = page.getByTestId("slack-topbar-admin");
+      if (await topAdmin.count()) { await topAdmin.click(); return; }
+    }
+    const onRail = rail.getByRole("link", { name, exact: true });
+    if (await onRail.count()) {
+      await onRail.click();
+      return;
+    }
+    await page.getByLabel("Apps").click();
+    const inMore = page.locator(".apps-card").getByRole("link", { name, exact: true });
+    if (await inMore.count()) {
+      await inMore.click();
+      return;
+    }
+    if (PRODUCT_ROUTES[name]) {
+      await page.goto(`/${PRODUCT_ROUTES[name]}`);
+      return;
+    }
+  }
   await page.getByLabel("Apps").click();
   await page.locator(".apps-card").getByRole("link", { name, exact: true }).click();
 }

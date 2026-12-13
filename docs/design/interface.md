@@ -132,9 +132,9 @@ Three steps, matching the three kinds of extension the architecture keeps apart 
 | Pack | A package installed with the deployment | Everything in sections 3 to 6 | In the deployment; an organization chooses among the installed packs |
 | Client of its own | The public client API and the embedded entries | Everything on the screen | Outside the workspace's client |
 
-**Who chooses** (the owner, 2026-11-20). The deployment installs packs. An organization decides which of them its people are offered and which one they start with. A person may change to another of the offered packs for themselves, and that choice is theirs alone.
+**Who chooses** ([decision 0107](../decisions/0107-interface-packs-slack-and-organization-choice.md), superseding 2026-11-20). The deployment installs packs independently (`pnpm features`). An organization's administrator chooses which installed layout pack the organization wears so collaborating teams share one spatial layout; a person changes only comfort settings (`workspace.interface.theme` for light/dark and, unless locked by the organization, `workspace.interface.palette` for the color preset).
 
-**Which comes second** (the owner, 2026-11-20). The second pack follows Microsoft 365. It waits until the default suite, the one that follows Google Workspace, is complete.
+**Which comes second** ([decision 0107](../decisions/0107-interface-packs-slack-and-organization-choice.md), superseding 2026-11-20). The second pack follows Slack's layout (with a default Blue palette plus curated Light/Dark presets) in Phase 1, proving the full two-tier page region contract. Microsoft 365 (U3, with command ribbons and a top-left waffle Suite Bar) stays in Phase 2 and builds on U6, U7b, and U8. See [interface-packs.md](interface-packs.md).
 
 A brand is applied while the page runs, as custom properties over the pack's tokens, so it needs no build. A value a brand may not set is not offered: a company can make the product its own, and cannot make it unreadable.
 
@@ -149,15 +149,14 @@ A brand is applied while the page runs, as custom properties over the pack's tok
 
 ## 10. Today
 
-There is one interface, Google's. Since U2 it is installed as a pack (`interfaces/google`) through the pack contract (`platform/client-core/src/interface.ts`, version 1), with its frames, its shell, home and lazy component stylesheets (`skin.parts`) and its navigation.
+Two standalone interface packs are implemented and independently installable via `pnpm features`: Google (`interfaces/google`, default, U2) and Slack (`interfaces/slack`, Blue default + `slate`/`emerald`/`plum` Light/Dark presets, zero Google fonts, U9). Both implement the pack contract (`platform/client-core/src/interface.ts`) with zero inter-pack dependency, and `apps/web` loads only the active pack's lazy `bundle.ts` plus its Vite-injected `<head>` stylesheet manifest (`O(1)` client load, `7.6 KB` gzip entry script).
 
-- The default client's token contexts in `interfaces/google/tokens/` supply the shared shell and product home styles. The editor shell still reads compatibility aliases while its stylesheet and Drive's migrate. The dark context can be exercised with `data-theme="dark"` on the document element.
-- Univer's primary and neutral ramps, in the editors and the light render page, come from the same token set.
-- Components: Base UI for behavior and the project's own stylesheet for the look, which is the split this design keeps.
-- Arrangement: menus and toolbars are data (`platform/client-core/src/ui/menu.ts`), declared in one file per editor (`modules/office/client/*.menus.ts`); `ui/arrange.ts` turns them into a catalog of commands by id and an arrangement a pack may replace, and the menus' search always finds every command.
-- Navigation: the launcher, the drawer of the editors' home pages, and Drive's side navigation and New menu offer their entries, and the pack arranges them (`navigation.ts`, `arrange.navigation`); Google's arrangement is `interfaces/google/arrange/navigation.ts`.
-- Frames: the bar, the editor and the home page are frames with named places (`platform/client-core/src/frames/places.ts`); Google's layout is the pack's (`interfaces/google/frames/`), and the client core's own frames draw the places without a layout. The skin's contract lists the class names and data attributes a skin may style (`skin.ts`), checked on every stylesheet; Google's skin for the page, the shared components, the product homes and chunk-loaded components (`editor`, `sharing`, `people`, `panels`, `embed`, `voice`, `knowledge`) is `interfaces/google/skin/`.
-- Brand (U4): an organization's name, logo, mark, color, font, corner shape and navigation links are its configuration (`workspace.brand.*`), set in Admin › Account › Brand and written over the pack's tokens while the page runs ([interfaces/DESIGN.md](../../interfaces/DESIGN.md#brand)). A color that text cannot be read in is refused on saving, with the contrast measured. Density, light or dark by default, the sign-in page and which of the workspace's own entries show are not configuration yet; the product names and marks of the apps stay the workspace's.
+- **Tokens (U1, U8, U9):** Pure DTCG JSON token contexts in `interfaces/<pack>/tokens/` drive every stylesheet, Univer's live theme bridge, and the cover render page. All module client stylesheets have zero hardcoded color literals, and `interfaces/tools/tokens.mjs` verifies 48 WCAG 2.2 AA text and chrome contrast pairs across Light, Dark, every palette, and the entire brand color wheel (`scripts/tokens.test.mjs`).
+- **Regions & Cascade (U6):** Every signed-in page declares its `mode` (`workspace`, `file`, `immersive`, `outside`) and renders inside the active pack's persistent outer `AppShell` and declarative `<PageSurface>` regions, keeping `PanelHost` (Copilot) and `MiniCall` alive across navigation. `base.css` establishes canonical `@layer` ordering, and `--ow-aside-width` / `--side-panel-width` scope to `.ow-app` for 60 FPS resizing.
+- **Components (U7a, U7b):** Shared headless UI primitives (`platform/client-core/src/ui/*` per-component subpaths) pair Base UI with native `<select>` + CSS `appearance: base-select`; `@material/web` and unused `lucide-react` are removed.
+- **Arrangement & Presentation (U2, U8, U9):** Menus and toolbars are data (`platform/client-core/src/ui/menu.ts`, `modules/office/client/*.menus.ts`); `ui/arrange.ts` builds the command catalog and menu search. Navigation is arranged per pack (`interfaces/google/arrange/navigation.ts`, `interfaces/slack/arrange/navigation.ts`). Presentation options (`chat.message: "bubble" | "flat"`) let packs switch layout-coupled rendering modes without branching modules on pack ids (enforced by `scripts/interface-isolation.mjs` in `pnpm check`).
+- **Organization choice & personal appearance (U8):** Organization administrators choose the layout pack and default/locked palette in Admin › Account › Interface (`workspace.interface.pack`, `workspace.interface.palette`, `admin.interface.*`, live `admin.interface.changed`), while every member sets personal `workspace.interface.theme` and unlocked palette via `admin.appearance.*` and the account/rail Appearance menu.
+- **Brand (U4, U9):** An organization's name, logo, mark, color, font, corner shape and navigation links (`workspace.brand.*`) layer over any active pack — mapping dark brand ramp steps (`800`/`900`) to `--ow-color-chrome` on tinted-chrome packs while keeping every contrast pair readable.
 
 ## 11. Order of work
 
@@ -165,8 +164,13 @@ There is one interface, Google's. Since U2 it is installed as a pack (`interface
 | --- | --- | --- |
 | U1 Tokens | The semantic token set; every color, font, radius and control height in the four stylesheets and in the Univer theme comes from it; a dark set to prove it; the contrast check | Nothing. It changes stylesheets only and can run beside W1 |
 | U2 The Google pack | Commands apart from their arrangement; the three frames with their places; today's interface as the first `InterfacePack` | W1 |
-| U3 A second pack | A pack that follows Microsoft 365, with a ribbon where Google has a menu bar and one toolbar, which proves the contract holds; the organization's choice of packs and the person's | U2, and the default suite complete |
+| U3 A second pack | A pack that follows Microsoft 365, with a ribbon where Google has a menu bar and one toolbar, and a top-left waffle Suite Bar | U6, U7b, U8 |
 | U4 Brand | A company's brand as organization configuration, with its page in Admin | W6 |
+| U5 Google baseline | Visual screenshots, computed styles, and bounding-box geometry snapshots guarding the Google pack | Nothing |
+| U6 Page regions & `@layer` | Persistent outer `AppShell` + declarative `<PageSurface>`, CSS `@layer`, scoped drag vars, and full U1 color-literal cleanup | U5 |
+| U7a & U7b Component layer | Performance-first headless components (Base UI + native `<select>` with `base-select`), core app migration, and full `@material/web` removal | U5, U6 |
+| U8 Pack choice & O(1) boot | Independent `pnpm features` pack install, lazy O(1) loader, `workspace.interface.{pack,theme,palette}`, Admin Interface UI, `account.appearance.*`, `chat.message`, and `tests/perf/ui-shell.mts` | U5, U6 |
+| U9 Slack pack | Standalone `@open-workspace/interface-slack` (default Blue + `slate`/`emerald`/`plum` Light/Dark), multi-pack tokens, `docs/ui/slack/`, and full dual-pack E2E | U6, U7b, U8 |
 
 ## Open
 

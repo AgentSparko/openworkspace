@@ -1,10 +1,11 @@
+@layer ow-frame {
 /*
  * Product home pages (class prefix `ph-`). Sizes, spacing and colors were read from the Google Docs, Sheets and
  * Slides home screens on 2026-11-19: a 64px bar, a #f0f4f9 template band, and 210px cards on a 230px pitch in
  * at most five columns. The list layout and the dialogs were not measured; they reuse the same metrics.
  */
 .ph { --ph-columns: 5; --ph-pitch: 230px;
-  min-height: 100dvh; background: var(--ow-color-surface); color: var(--ow-color-on-surface); font: var(--ow-font-size-14) var(--ow-font-family-body); }
+  min-height: var(--ow-frame-height, 100dvh); background: var(--ow-color-surface); color: var(--ow-color-on-surface); font: var(--ow-font-size-14) var(--ow-font-family-body); }
 .ph *, .ph *::before, .ph *::after { box-sizing: border-box; }
 :where(.ph button) { font: inherit; color: inherit; cursor: pointer; }
 :where(.ph button:disabled) { cursor: default; }
@@ -294,4 +295,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ph-drawer, .ph-icon-button, .ph-language, .ph-bar-navigation a, .ph-search, .ph-search button { transition: none; }
+}
 }

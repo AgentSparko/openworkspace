@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover as Base } from "@base-ui/react/popover";
 import { useEffect, useRef, useState, type FocusEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { usePopoverPlacement } from "./placement";
 
 /*
  * The layers that open over a page: popover menus and dialogs, built on Base UI, which positions them inside
@@ -44,7 +45,10 @@ export function PopoverMenu({
   align = "end", offset = 5, inset = 0, startOpen,
 }: PopoverProps) {
   const [open, setOpen] = useState(Boolean(startOpen));
-  const holder = useRef<HTMLSpanElement>(null);
+  const placement = usePopoverPlacement();
+  // Callback ref state ensures Base.Portal always mounts inside the `.popover` span even on initial `startOpen=true`
+  // renders (before a mutable ref would be attached), keeping scoped `.popover.apps` / `.popover.account` skin rules intact.
+  const [holder, setHolder] = useState<HTMLSpanElement | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   useEffect(() => {
@@ -55,7 +59,7 @@ export function PopoverMenu({
     onOpenChange?.(next);
   };
   return <Base.Root open={open} onOpenChange={handleOpenChange}>
-    <span ref={holder} className={`popover ${open ? "open" : ""} ${className}`}>
+    <span ref={setHolder} className={`popover ${open ? "open" : ""} ${className}`}>
       <Base.Trigger
         className="popover-trigger"
         aria-label={label}
@@ -72,14 +76,15 @@ export function PopoverMenu({
       {/* The menu stays inside its holder, so the styles a page gives its own menus keep applying.
        * Fixed positioning keeps the unpositioned popup at the viewport origin instead of extending
        * document scrollWidth past the right edge of the page when the trigger sits at the end of a header. */}
-      <Base.Portal container={holder}>
+      {holder && <Base.Portal container={holder}>
         <Base.Positioner
           className="popover-positioner"
           positionMethod="fixed"
-          side="bottom"
-          align={align}
-          sideOffset={offset}
+          side={placement.side ?? "bottom"}
+          align={placement.align ?? align}
+          sideOffset={placement.offset ?? offset}
           alignOffset={inset}
+          collisionBoundary={typeof document !== "undefined" ? document.documentElement : undefined}
           collisionPadding={8}
           collisionAvoidance={{ side: "flip", align: "shift", fallbackAxisSide: "none" }}
         >
@@ -88,7 +93,7 @@ export function PopoverMenu({
             if ((event.target as HTMLElement).closest("button, a")) handleOpenChange(false);
           }}>{children}</Base.Popup>
         </Base.Positioner>
-      </Base.Portal>
+      </Base.Portal>}
     </span>
   </Base.Root>;
 }

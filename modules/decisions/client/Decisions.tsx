@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFeatureSuite, useModelsConfigured, useSession } from "@open-workspace/client-core/account";
 import type { AppPageProps } from "@open-workspace/client-core/apps";
 import { PersonChip } from "@open-workspace/client-core/people/PersonCard";
-import { ProductBar } from "@open-workspace/client-core/home/bar";
+import { PageSurface } from "@open-workspace/client-core/frames/PageSurface";
 import { useLocale, useT } from "@open-workspace/client-core/i18n";
+import { currentPack } from "@open-workspace/client-core/interface";
 import { displayDate } from "@open-workspace/client-core/model";
 import { errorText } from "@open-workspace/client-core/shell";
 import { capability, provideSurface, providerId } from "@open-workspace/client-core/surface";
+import { IconButton } from "@open-workspace/client-core/ui/IconButton";
 import {
   ArrowLeft,
   BookOpen,
@@ -361,23 +363,33 @@ function DecisionsPage({ app, route }: AppPageProps) {
     </div>
   );
 
+  const headerAction = currentPack()?.capabilities?.sidebarActionStyle === "header";
+  const openNewDecision = () => {
+    setDraftPrefill(undefined);
+    setNewOpen(true);
+  };
   return (
-    <div className="ph dc-page">
-      <ProductBar app={app} />
-      <div className="dc-layout">
+    <PageSurface
+      mode="workspace"
+      app={app}
+      className="ph dc-page"
+      chrome={{ bodyClassName: "dc-layout" }}
+      sidebarAction={headerAction ? (
+        <IconButton icon={Plus} size="sm" label={t("decisions.nav.new")} data-testid="decisions-new-btn" onClick={openNewDecision}/>
+      ) : undefined}
+      sidebar={(
         <nav className="dc-nav" aria-label={t("decisions.nav.label")}>
-          <button
-            type="button"
-            className="dc-create dc-btn-inline"
-            data-testid="decisions-new-btn"
-            onClick={() => {
-              setDraftPrefill(undefined);
-              setNewOpen(true);
-            }}
-          >
-            <Plus size={18} aria-hidden />
-            <span>{t("decisions.nav.new")}</span>
-          </button>
+          {!headerAction && (
+            <button
+              type="button"
+              className="dc-create dc-btn-inline"
+              data-testid="decisions-new-btn"
+              onClick={openNewDecision}
+            >
+              <Plus size={18} aria-hidden />
+              <span>{t("decisions.nav.new")}</span>
+            </button>
+          )}
           <button
             type="button"
             className={!parsed.decisionId && section === "all" ? "dc-active" : undefined}
@@ -445,7 +457,20 @@ function DecisionsPage({ app, route }: AppPageProps) {
             </button>
           )}
         </nav>
-
+      )}
+      overlays={newOpen && (
+        <NewDecisionDialog
+          workspaceId={workspaceId}
+          prefill={draftPrefill}
+          onClose={closeNewDialog}
+          onCreated={(created) => {
+            setNewOpen(false);
+            setDraftPrefill(undefined);
+            location.hash = `#/decisions/${encodeURIComponent(created.id)}`;
+          }}
+        />
+      )}
+    >
         <main className="dc-panel">
           {!modelsConfigured && (parsed.decisionId || section !== "all") && modelNotice}
 
@@ -813,21 +838,7 @@ function DecisionsPage({ app, route }: AppPageProps) {
             </section>
           )}
         </main>
-      </div>
-
-      {newOpen && (
-        <NewDecisionDialog
-          workspaceId={workspaceId}
-          prefill={draftPrefill}
-          onClose={closeNewDialog}
-          onCreated={(created) => {
-            setNewOpen(false);
-            setDraftPrefill(undefined);
-            location.hash = `#/decisions/${encodeURIComponent(created.id)}`;
-          }}
-        />
-      )}
-    </div>
+    </PageSurface>
   );
 }
 

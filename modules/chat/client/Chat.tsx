@@ -1,14 +1,15 @@
 import { chatPlace, chatRoute, DEFAULT_QUICK_REACTIONS, normalizeQuickReactions, type ChatInvitationView, type ChatPerson, type ChatSectionView, type ConversationView, type EphemeralPolicy } from "@open-workspace/chat-contracts";
 import { snippet } from "@open-workspace/chat-contracts/text";
-import { AccountMenu } from "@open-workspace/client-core/AccountMenu";
+import { CHAT_MESSAGE_PRESENTATION } from "@open-workspace/core/interface";
+import { PageSurface } from "@open-workspace/client-core/frames/PageSurface";
+import { currentPack, registerPresentationOption, usePresentation } from "@open-workspace/client-core/interface";
 import { AgentAvatar } from "@open-workspace/client-core/AgentAvatar";
 import { appById, appName, turnedOff, type AppIdentity, type AppPageProps } from "@open-workspace/client-core/apps";
 import { CapabilityRefusal } from "@open-workspace/client-core/capabilities";
 import { useSession } from "@open-workspace/client-core/account";
 import { useLocale, useT } from "@open-workspace/client-core/i18n";
-import { AppPanels } from "@open-workspace/client-core/panels";
 import { useLiveEvents } from "@open-workspace/client-core/live";
-import { AppsLauncher, appPath, errorText, Popover, ProductIcon } from "@open-workspace/client-core/shell";
+import { errorText, Popover, ProductIcon } from "@open-workspace/client-core/shell";
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Clock3, EllipsisVertical, FolderInput, House, Menu, MessageSquarePlus, Moon, Pencil, Pin, Plus, Search, Settings, Star, Trash2, X } from "@open-workspace/client-core/ui/icons";
 import type { TranslationStatus } from "@open-workspace/core/translation";
 import type { EventEnvelope } from "@open-workspace/core/event";
@@ -36,11 +37,15 @@ import { BrowseSpaces, EmptyPanel, HomeList, MentionsList, SearchView, StarredVi
 interface BuiltinCollapsed { agents: boolean; direct: boolean; spaces: boolean }
 const OPEN_SECTIONS: BuiltinCollapsed = { agents: false, direct: false, spaces: false };
 
+// Presentation option declared by Chat (U8-5, AC7): default "bubble" or "flat" (flat message rows).
+registerPresentationOption(CHAT_MESSAGE_PRESENTATION, ["bubble", "flat"], "bubble");
+
 type Status = { configured: boolean; ready: boolean; reason?: string; notificationPauseMinutes?: number[]; ephemeral?: EphemeralPolicy; hasMailbox?: boolean; hasTasks?: boolean; quickReactions?: string[] } | { missing: string };
 
 export default function Chat({ app, route, files }: AppPageProps) {
   const t = useT();
   const locale = useLocale();
+  const messagePresentation = usePresentation(CHAT_MESSAGE_PRESENTATION, "bubble");
   const who = useSession();
   const me = who?.principal?.user.id ?? "";
   const workspace = who?.principal?.workspace?.id;
@@ -268,22 +273,29 @@ export default function Chat({ app, route, files }: AppPageProps) {
   </details>;
 
   const hasDrawer = Boolean(status && (ready || storage));
-  const bar = <header className="ch-bar">
-    <div className="ch-bar-start">
-      <button type="button" className="ch-icon-button" aria-label={t("chat.mainMenu")} title={t("chat.mainMenu")} aria-expanded={hasDrawer ? drawer : false} disabled={!hasDrawer} onClick={() => setDrawer(!drawer)}><Menu size={24}/></button>
-      <a className="ch-logo" href={appPath(app)}><ProductIcon kind={app.id} size={40}/><span>{appName(app, locale)}</span></a>
-    </div>
-    {ready ? <form className="ch-search-box" role="search" onSubmit={submit}>
+  const surfaceBase = {
+    mode: "workspace" as const,
+    app,
+    title: appName(app, locale),
+    barLeading: <button type="button" className="ch-icon-button" aria-label={t("chat.mainMenu")} title={t("chat.mainMenu")} aria-expanded={hasDrawer ? drawer : false} disabled={!hasDrawer} onClick={() => setDrawer(!drawer)}><Menu size={24}/></button>,
+    barSearch: ready ? <form className="ch-search-box" role="search" onSubmit={submit}>
       <button type="submit" aria-label={t("chat.search")} title={t("chat.search")}><Search size={24}/></button>
       <input type="search" aria-label={t("chat.searchInChat")} placeholder={t("chat.searchInChat")} value={search} onChange={(event) => setSearch(event.target.value)}/>
       {search && <button type="button" aria-label={t("chat.clearSearch")} title={t("chat.clearSearch")} onClick={() => setSearch("")}><X size={24}/></button>}
-    </form> : <div/>}
-    <div className="ch-bar-end">
-      {offered && <button type="button" className="ch-icon-button" aria-label={t("chat.settings.title")} title={t("chat.settings.title")} onClick={() => setSettingsOpen(true)}><Settings size={24}/></button>}
-      <AppsLauncher current={app.id} beforeLauncher={<AppPanels current={app.id}/>}/>
-      <AccountMenu status={ready && paused ? { label: quietLabel, icon: <span className="ch-account-moon" aria-hidden><Moon size={12} filled/></span> } : undefined}>{quietMenu}</AccountMenu>
-    </div>
-  </header>;
+    </form> : undefined,
+    barActions: offered && <button type="button" className="ch-icon-button" aria-label={t("chat.settings.title")} title={t("chat.settings.title")} onClick={() => setSettingsOpen(true)}><Settings size={24}/></button>,
+    accountStatus: ready && paused ? { label: quietLabel, icon: <span className="ch-account-moon" aria-hidden><Moon size={12} filled/></span> } : undefined,
+    accountItems: quietMenu,
+  };
+  const chatChrome = {
+    as: "main" as const,
+    barClassName: "ch-bar",
+    barStartClassName: "ch-bar-start",
+    barEndClassName: "ch-bar-end",
+    logoClassName: "ch-logo",
+    logoText: appName(app, locale),
+    appPanels: "inside" as const,
+  };
 
   // The person's own agent: its face drawn bare at the size of a person's picture in the drawer, without the app tile
   // ProductIcon puts around a mark (docs/ui/chat.md, "Agents in the drawer and agent avatars").
@@ -327,27 +339,28 @@ export default function Chat({ app, route, files }: AppPageProps) {
 
   // The private agent uses its own conversation service, including on an installation without a Matrix server.
   if (status && !ready) {
-    return <main className={`ch ${drawer ? "drawer-open" : ""}`}>
-      {bar}
-      <div className="ch-layout">
-        <nav className="ch-drawer" aria-label={t("chat.navigation")}>
-          <a className="ch-shortcut" href="#/chat" aria-current={place.view !== "agent" ? "page" : undefined}><House size={20} filled={place.view !== "agent"}/><span>{t("chat.home")}</span></a>
-          {agentsNav}
-        </nav>
-        {drawer && <div className="ch-scrim" onClick={() => setDrawer(false)}/>}
-        <div className={`ch-content ${place.view === "agent" && privateConversation ? "ch-agent-only" : ""}`}>
-          {place.view === "agent" && privateConversation ? privateConversation : (
-            <section className="ch-panel ch-blank ch-setup" aria-label={t("chat.notSetUp")}>
-              <ProductIcon kind={app.id} size={96}/><h1>{t("chat.notSetUp")}</h1>
-              <p>{"missing" in status ? status.missing : t("chat.notSetUpHint")}</p>
-            </section>
-          )}
-        </div>
+    return <PageSurface
+      {...surfaceBase}
+      className={`ch ${drawer ? "drawer-open" : ""}`}
+      chrome={{ ...chatChrome, bodyClassName: "ch-layout" }}
+      sidebar={<nav className="ch-drawer" aria-label={t("chat.navigation")}>
+        <a className="ch-shortcut" href="#/chat" aria-current={place.view !== "agent" ? "page" : undefined}><House size={20} filled={place.view !== "agent"}/><span>{t("chat.home")}</span></a>
+        {agentsNav}
+      </nav>}
+      overlays={drawer && <div className="ch-scrim" onClick={() => setDrawer(false)}/>}
+    >
+      <div className={`ch-content ${place.view === "agent" && privateConversation ? "ch-agent-only" : ""}`}>
+        {place.view === "agent" && privateConversation ? privateConversation : (
+          <section className="ch-panel ch-blank ch-setup" aria-label={t("chat.notSetUp")}>
+            <ProductIcon kind={app.id} size={96}/><h1>{t("chat.notSetUp")}</h1>
+            <p>{"missing" in status ? status.missing : t("chat.notSetUpHint")}</p>
+          </section>
+        )}
       </div>
-    </main>;
+    </PageSurface>;
   }
 
-  if (!status || !storage) return <main className="ch"><>{bar}</><p className="ch-wait" role="status">{t("chat.loading")}</p></main>;
+  if (!status || !storage) return <PageSurface {...surfaceBase} className="ch" chrome={chatChrome}><p className="ch-wait" role="status">{t("chat.loading")}</p></PageSurface>;
 
   const sectionByConversation = new Map<string, string>();
   for (const sec of sections) {
@@ -462,19 +475,35 @@ export default function Chat({ app, route, files }: AppPageProps) {
     </div>;
   };
 
-  return <main className={`ch ${drawer ? "drawer-open" : ""}`}>
-    {bar}
-    <div className="ch-layout">
+  const headerAction = currentPack()?.capabilities?.sidebarActionStyle === "header";
+  const newChatMenuItems = (
+    <>
+      <button type="button" onClick={() => setDialog("conversation")}>{t("chat.startConversation")}</button>
+      {ephemeralPolicy?.enabled && <button type="button" onClick={() => { setEphemeralTarget(undefined); setDialog("ephemeral"); }}>{t("chat.ephemeral.start")}</button>}
+      <button type="button" onClick={() => setDialog("find")}>{t("chat.find.open")}</button>
+      <button type="button" onClick={() => void chatApi.self().then((view) => { load(); location.hash = `#${chatRoute({ conversation: view.id })}`; })}>{t("chat.self.open")}</button>
+      <button type="button" onClick={() => setDialog("space")}>{t("chat.createSpace")}</button>
+      <a href="#/chat/browse">{t("chat.browseSpaces")}</a>
+      <button type="button" onClick={() => setSectionDialog({})}>{t("chat.sections.create")}</button>
+    </>
+  );
+
+  return <PageSurface
+    {...surfaceBase}
+    className={`ch ${drawer ? "drawer-open" : ""}`}
+    chrome={{ ...chatChrome, bodyClassName: "ch-layout" }}
+    sidebarAction={headerAction ? (
+      <Popover label={t("chat.newChat")} align="start" icon={<MessageSquarePlus size={18}/>}>
+        {newChatMenuItems}
+      </Popover>
+    ) : undefined}
+    sidebar={(
       <nav className="ch-drawer" aria-label={t("chat.navigation")}>
-        <Popover className="ch-new" label={t("chat.newChat")} align="start" icon={<><MessageSquarePlus size={20}/><span>{t("chat.newChat")}</span></>}>
-          <button type="button" onClick={() => setDialog("conversation")}>{t("chat.startConversation")}</button>
-          {ephemeralPolicy?.enabled && <button type="button" onClick={() => { setEphemeralTarget(undefined); setDialog("ephemeral"); }}>{t("chat.ephemeral.start")}</button>}
-          <button type="button" onClick={() => setDialog("find")}>{t("chat.find.open")}</button>
-          <button type="button" onClick={() => void chatApi.self().then((view) => { load(); location.hash = `#${chatRoute({ conversation: view.id })}`; })}>{t("chat.self.open")}</button>
-          <button type="button" onClick={() => setDialog("space")}>{t("chat.createSpace")}</button>
-          <a href="#/chat/browse">{t("chat.browseSpaces")}</a>
-          <button type="button" onClick={() => setSectionDialog({})}>{t("chat.sections.create")}</button>
-        </Popover>
+        {!headerAction && (
+          <Popover className="ch-new" label={t("chat.newChat")} align="start" icon={<><MessageSquarePlus size={20}/><span>{t("chat.newChat")}</span></>}>
+            {newChatMenuItems}
+          </Popover>
+        )}
         {navLink("#/chat", t("chat.home"), <House size={20} filled={place.view === "home"}/>, place.view === "home")}
         {navLink("#/chat/mentions", t("chat.mentions"), <AtSign size={20}/>, place.view === "mentions")}
         {navLink("#/chat/starred", t("chat.starred"), <Star size={20} filled={place.view === "starred"}/>, place.view === "starred")}
@@ -581,8 +610,19 @@ export default function Chat({ app, route, files }: AppPageProps) {
           <Plus size={16}/><span>{t("chat.sections.create")}</span>
         </button>
       </nav>
+    )}
+    overlays={<>
       {drawer && <div className="ch-scrim" onClick={() => setDrawer(false)}/>}
-      <div className="ch-content">
+      {settingsOpen && offered && <ChatSettings automatic={offered.automatic} onClose={() => setSettingsOpen(false)}
+        onChanged={(automatic) => setTranslation((current) => current && { ...current, status: { ...current.status, automatic } })}/>}
+      {dialog === "conversation" && <NewConversationDialog me={me} onClose={() => setDialog(undefined)} onMade={(view) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
+      {dialog === "ephemeral" && ephemeralPolicy && <NewEphemeralDialog me={me} policy={ephemeralPolicy} initialPerson={ephemeralTarget} onClose={() => { setDialog(undefined); setEphemeralTarget(undefined); }} onMade={(view) => { setDialog(undefined); setEphemeralTarget(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
+      {dialog === "find" && <FindChatDialog onClose={() => setDialog(undefined)} onFound={(id) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: id })}`; }}/>}
+      {dialog === "space" && <NewSpaceDialog me={me} onClose={() => setDialog(undefined)} onMade={(view) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
+      {sectionDialog && <SectionDialog section={sectionDialog.section} assignConversation={sectionDialog.assignConversation} onClose={() => setSectionDialog(undefined)} onSaved={() => { setSectionDialog(undefined); load(); }}/>}
+    </>}
+  >
+      <div className="ch-content" data-presentation-message={messagePresentation}>
         {place.view === "agent" ? privateConversation || <EmptyPanel text={t("chat.agentUnavailable")}/>
           : place.view === "task" ? <TaskView key={JSON.stringify([storage.scope, place.conversation, place.id, membershipVersion])} conversation={place.conversation} id={place.id} me={me}/>
           : place.view === "conversation" ? <Conversation key={JSON.stringify([storage.scope, place.conversation, membershipVersion])} storage={storage} id={place.conversation} thread={place.thread} message={place.message} ask={place.ask} me={me} catalog={files} translation={offered ? { automatic: offered.automatic.value } : undefined}
@@ -595,13 +635,5 @@ export default function Chat({ app, route, files }: AppPageProps) {
           : place.view === "search" ? <SearchView key={route} place={place} conversations={conversations ?? []} me={me} people={people}/>
           : <><HomeList conversations={conversations} me={me} title={t("chat.home")}/><EmptyPanel text={t("chat.noConversationOpen")}/></>}
       </div>
-    </div>
-    {settingsOpen && offered && <ChatSettings automatic={offered.automatic} onClose={() => setSettingsOpen(false)}
-      onChanged={(automatic) => setTranslation((current) => current && { ...current, status: { ...current.status, automatic } })}/>}
-    {dialog === "conversation" && <NewConversationDialog me={me} onClose={() => setDialog(undefined)} onMade={(view) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
-    {dialog === "ephemeral" && ephemeralPolicy && <NewEphemeralDialog me={me} policy={ephemeralPolicy} initialPerson={ephemeralTarget} onClose={() => { setDialog(undefined); setEphemeralTarget(undefined); }} onMade={(view) => { setDialog(undefined); setEphemeralTarget(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
-    {dialog === "find" && <FindChatDialog onClose={() => setDialog(undefined)} onFound={(id) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: id })}`; }}/>}
-    {dialog === "space" && <NewSpaceDialog me={me} onClose={() => setDialog(undefined)} onMade={(view) => { setDialog(undefined); load(); location.hash = `#${chatRoute({ conversation: view.id })}`; }}/>}
-    {sectionDialog && <SectionDialog section={sectionDialog.section} assignConversation={sectionDialog.assignConversation} onClose={() => setSectionDialog(undefined)} onSaved={() => { setSectionDialog(undefined); load(); }}/>}
-  </main>;
+  </PageSurface>;
 }

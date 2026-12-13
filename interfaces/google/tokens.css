@@ -99,6 +99,7 @@
   --ow-radius-lg: var(--ow-radius-16);
   --ow-radius-xl: var(--ow-radius-28);
   --ow-radius-full: var(--ow-radius-pill);
+  --ow-radius-avatar-frame: var(--ow-radius-circle);
   --ow-control-height-14: 14px;
   --ow-control-height-16: 16px;
   --ow-control-height-18: 18px;
@@ -141,6 +142,10 @@
   --ow-color-preview-focus: var(--ow-palette-primary-200);
   --ow-color-preview-outline: var(--ow-palette-neutral-500);
   --ow-color-preview-control: #2d2f31;
+  --ow-color-preview-group: #282a2c;
+  --ow-color-call-stage: #131314;
+  --ow-color-call-control: #333537;
+  --ow-color-call-danger: #db372d;
   --ow-color-preview-control-hover: #3c4043;
   --ow-color-preview-hover: rgb(227 227 227 / 0.12);
   --ow-color-preview-video: var(--ow-palette-neutral-1000);
@@ -170,6 +175,10 @@
   --ow-color-agent-rim-lilac: #adc7ff;
   --ow-color-page: var(--ow-palette-neutral-50);
   --ow-color-surface: var(--ow-palette-neutral-0);
+  --ow-color-content: var(--ow-color-surface);
+  --ow-color-card: var(--ow-color-surface-tonal);
+  --ow-color-card-hover: var(--ow-color-tonal-surface-hover);
+  --ow-color-card-outline: rgb(0 0 0 / 0);
   --ow-color-on-surface: var(--ow-palette-neutral-800);
   --ow-color-on-surface-variant: var(--ow-palette-neutral-600);
   --ow-color-settings-detail: #475467;
@@ -231,6 +240,13 @@
   --ow-color-track: #e1e3e1;
   --ow-color-inverse-primary: var(--ow-palette-primary-200);
   --ow-color-inverse-hover: rgb(255 255 255 / 0.1);
+  --ow-color-chrome: var(--ow-color-page);
+  --ow-color-on-chrome: var(--ow-color-on-surface);
+  --ow-color-chrome-container: var(--ow-color-surface-container-low);
+  --ow-color-on-chrome-container: var(--ow-color-on-surface);
+  --ow-color-chrome-selected: var(--ow-color-secondary-container);
+  --ow-color-on-chrome-selected: var(--ow-color-on-secondary-container);
+  --ow-color-chrome-hover: var(--ow-color-state-hover);
   --ow-color-icon-shade: var(--ow-palette-neutral-1000);
 }
 
