@@ -14,6 +14,14 @@ on:
         description: Measure one and two independent Search processes and verify recovery
         type: boolean
         default: false
+      api_pair:
+        description: With replicas enabled, compare one and two serving APIs against the same two Search nodes
+        type: boolean
+        default: false
+      products:
+        description: Run the separate mixed-product search workload on its own runner
+        type: boolean
+        default: false
       corpus_run:
         description: For replicas, reuse the synthetic corpus from a previous trusted capacity run in this repository
         type: string
@@ -26,14 +34,18 @@ env:
   WORKSPACE_TEST_DATABASE_URL: postgres://workspace:workspace@127.0.0.1:5432/postgres
 
 jobs:
+  products:
+    if: inputs.products
+    uses: ./.github/workflows/knowledge-search-capacity.yml
+
   corpus:
-    if: ${{ !inputs.replicas || !inputs.corpus_run }}
+    if: ${{ !inputs.products && (!inputs.replicas || !inputs.corpus_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     services: &services
       postgres:
         image: postgres:15
-        command: postgres -c shared_buffers=1GB -c maintenance_work_mem=512MB
+        command: postgres -c shared_buffers=1GB -c maintenance_work_mem=512MB ${{ inputs.api_pair && '-c shared_preload_libraries=pg_stat_statements' || '' }}
         env:
           POSTGRES_USER: workspace
           POSTGRES_PASSWORD: workspace
@@ -160,8 +172,9 @@ jobs:
         with:
           name: chat-search-corpus
           path: ${{ runner.temp }}/chat-search-corpus
-      - name: Read CPU and block I/O counters for the PostgreSQL container
-        if: inputs.extended
+      - &counters
+        name: Read CPU and block I/O counters for the PostgreSQL container
+        if: inputs.extended || inputs.api_pair
         env:
           POSTGRES_SERVICE: ${{ job.services.postgres.id }}
         run: |
@@ -194,7 +207,7 @@ jobs:
           if-no-files-found: error
 
   replicas:
-    if: ${{ !cancelled() && inputs.replicas && (inputs.corpus_run || needs.corpus.result == 'success') }}
+    if: ${{ !cancelled() && !inputs.products && inputs.replicas && (inputs.corpus_run || needs.corpus.result == 'success') }}
     needs: corpus
     permissions:
       actions: read
@@ -211,9 +224,12 @@ jobs:
       - *modules
       - *native
       - *build
+      - *counters
       - name: Verify independent processes and abrupt failover on a small corpus
         env:
           CHAT_BENCH_REPLICAS: '1'
+          CHAT_BENCH_API_PAIR: ${{ inputs.api_pair && '1' || '0' }}
+          CHAT_BENCH_STATEMENTS: ${{ inputs.api_pair && '1' || '0' }}
           CHAT_BENCH_REPLICA_WRITES: '1'
           CHAT_BENCH_ROOMS: '4'
           CHAT_BENCH_PER_ROOM: '1000'
@@ -234,9 +250,11 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.corpus_run || github.run_id }}
           path: ${{ runner.temp }}/chat-search-corpus
-      - name: Replay the corpus on one and two Search nodes and force failures
+      - name: Replay the corpus on both topologies and force failures
         env:
           CHAT_BENCH_REPLICAS: '1'
+          CHAT_BENCH_API_PAIR: ${{ inputs.api_pair && '1' || '0' }}
+          CHAT_BENCH_STATEMENTS: ${{ inputs.api_pair && '1' || '0' }}
           CHAT_BENCH_REPLICA_WRITES: '1'
           CHAT_BENCH_SNAPSHOT_IMPORT: ${{ runner.temp }}/chat-search-corpus
           CHAT_BENCH_EDIT_INDEX: ${{ inputs.edit_index && '1' || '0' }}
