@@ -66,6 +66,16 @@ The five [SQLite adapters](src/sqlite/collaboration.ts) share `collaboration.sql
 
 The same-engine migration helpers upgrade the SDK's own schema versions. The Exchange service exports document content. Neither supplies the missing whole-store inventory and restore. A future transfer must verify original revisions, deletion markers, comment generations, worktree state and file hashes after restore. Until the SDK supplies that path, the two conversion commands examine tables for the presence of data in a read-only SQLite snapshot. Only SQLite internals and the SDK schema-version bookkeeping are excluded. The existing same-engine backup restores the complete file with its object data.
 
+## Flow transitions and queue limits (FLW-032, FLW-053, W14)
+
+For each PostgreSQL outbox insert, a materialized query acquires the event and publishing locks before the insert draws its sequence number. The listener confirms pending IDs together. It waits for their event locks first, then reads the committed IDs in a fresh statement. Filtering the original events by those IDs keeps publication order.
+
+The worker applies the queue's priorities and organization shares before writing a page of leases in one update. When it counts running tasks, it locks expired leases through takeover. A renewal that already holds the row counts towards the organization's share if it commits. A later heartbeat or retry cannot overwrite the new owner. Live leases remain free to renew. Each task gets its own lease owner. Completion checks that owner and returns the updated row in the same statement, so only a successful update can trigger the completion hooks.
+
+PostgreSQL orders run creation, execution start and completion by organization using the partition locks of decision 0068. The repository names the workspace of each statement allowed in those transactions. Other changes still take the whole Automation store. The same ordering covers a run's pending request waits and the failure streak of its Flow. SQLite keeps its single writer.
+
+Tasks join the publishing transaction. Publishers from different stores or organizations can therefore race for the same last slot. Each insertion on PostgreSQL takes the queue's admission lock before reserving its key. The next statement counts both the queue and the organization's waiting tasks and ranks the new task on one snapshot. Future work counts towards capacity. Only due work, including expired leases, competes for a position. A refusal rolls back the run, outbox event and task together. Workers can continue taking committed tasks while admission is in progress.
+
 ## Writer admission (RT1)
 
 Before acquiring a connection, each process admits up to four writers for a single declared partition. A smaller pool reserves room for a reader and, when possible, an unrelated writer. Each successor rejoins the global queue at its tail on commit or rollback. Multi-part and whole-store transactions still enter the ordinary queue. PostgreSQL takes the same ordered locks in every case. [Decision 0101](../../docs/decisions/0101-chat-live-delivery.md) describes the cursor constraint.

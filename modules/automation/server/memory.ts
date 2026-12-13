@@ -131,6 +131,7 @@ export function memoryAutomation(): AutomationRepository {
       const index = state.steps.findIndex((entry) => entry.run === step.run && entry.key === step.key);
       if (index >= 0) state.steps[index] = copy(step); else state.steps.push(copy(step));
     },
+    async putSteps(steps) { for (const step of steps) await store.putStep(step); },
     async steps(run) { return state.steps.filter((entry) => entry.run === run).sort((left, right) => left.position - right.position).map(copy); },
 
     async connections(workspace) {
@@ -184,6 +185,13 @@ export function memoryAutomation(): AutomationRepository {
       if (!found || found.state !== "pending") return false;
       state.waits.set(id, { ...found, state: to, settledAt: at, ...(body !== undefined ? { body: copy(body) } : {}), ...(by ? { settledBy: copy(by) } : {}) });
       return true;
+    },
+    async cancelRequestWaits(workspace, run, at) {
+      for (const [id, wait] of state.waits) {
+        if (wait.workspace === workspace && wait.run === run && wait.kind === "request" && wait.state === "pending") {
+          state.waits.set(id, { ...wait, state: "cancelled", settledAt: at });
+        }
+      }
     },
 
     async tableWatch(workspace, flow) { const found = state.watches.get(`${workspace}:${flow}`); return found && copy(found); },
@@ -490,7 +498,8 @@ export function memoryAutomation(): AutomationRepository {
       return pruned;
     },
 
-    async atomically(change) {
+    async atomically<T>(first: string | ((store: AutomationRepository) => Promise<T>), second?: (store: AutomationRepository) => Promise<T>) {
+      const change = typeof first === "string" ? second! : first;
       if (inside.getStore()) return change(store);
       const work = turn.then(() => inside.run(true, async () => {
         const before = structuredClone(state);
