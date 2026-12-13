@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { IBaseSnapshot, IDocumentBody, IDocumentData, IWorkbookData } from "@univerjs/core";
-import type { UniverCommentService } from "@univerjs-pro/collaboration-comment-service";
+import type { CommentReaction, UniverCommentService } from "@univerjs-pro/collaboration-comment-service";
 import { CollabError } from "@univerjs-pro/collaboration-service";
 import type { IBoardData } from "@univerjs-pro/boards";
 import type { ISlideData } from "@univerjs-pro/slides";
@@ -34,16 +34,25 @@ export interface CommentPlace {
   recordId?: string;
 }
 
-export interface KeptComment { commentId: string; author: { id: string; name: string }; body: IDocumentBody; content: string; createdAt: number }
+export type { CommentReaction };
+interface CommentMediaFields {
+  attachments?: readonly string[];
+  reactions?: readonly CommentReaction[];
+}
+
+export interface KeptComment extends CommentMediaFields { commentId: string; replyToCommentId?: string; author: { id: string; name: string }; body: IDocumentBody; content: string; createdAt: number }
 export interface KeptThread { threadId: string; resolved: boolean; place: CommentPlace; comments: KeptComment[] }
 
 export interface OfficeComments {
+  readonly supportsCommentAttachments: boolean;
+  readonly supportsCommentReactions: boolean;
+  react(context: ExecutionContext, file: string, thread: string, comment: string, emoji: string, active: boolean): Promise<readonly CommentReaction[]>;
   /** The threads the caller may read, each where its place is still there to see; only the one named, when one is. */
-  threads(context: ExecutionContext, file: string, thread?: string): Promise<KeptThread[]>;
-  start(context: ExecutionContext, file: string, place: CommentPlace, body: IDocumentBody): Promise<{ threadId: string; commentId: string }>;
-  reply(context: ExecutionContext, file: string, thread: string, body: IDocumentBody): Promise<{ threadId: string; commentId: string }>;
+  threads(context: ExecutionContext, file: string, thread?: string, range?: { cursor?: string; take: number }): Promise<KeptThread[]>;
+  start(context: ExecutionContext, file: string, place: CommentPlace, body: IDocumentBody, attachments?: string[]): Promise<{ threadId: string; commentId: string }>;
+  reply(context: ExecutionContext, file: string, thread: string, body: IDocumentBody, replyToCommentId?: string, attachments?: string[]): Promise<{ threadId: string; commentId: string }>;
   /** Only one's own comment. */
-  edit(context: ExecutionContext, file: string, thread: string, comment: string, body: IDocumentBody): Promise<void>;
+  edit(context: ExecutionContext, file: string, thread: string, comment: string, body: IDocumentBody, attachments?: string[]): Promise<void>;
   /** One comment, or the whole thread: one's own, or anyone's for who manages the document. */
   remove(context: ExecutionContext, file: string, thread: string, comment?: string): Promise<void>;
 }
@@ -131,36 +140,57 @@ export function officeComments({ comments, collaboration }: { comments: UniverCo
     }
   }
 
+  function attachmentInput(attachments: string[] | undefined) {
+    if (attachments === undefined) return {};
+    if (!comments.supportsCommentAttachments) throw new WorkspaceError("precondition_failed", "The installed comment service does not support attachments.");
+    return { attachments };
+  }
+
   const service: OfficeComments = {
-    async threads(context, file, thread) {
+    get supportsCommentAttachments() { return comments.supportsCommentAttachments === true; },
+    get supportsCommentReactions() { return comments.supportsCommentReactions === true; },
+    async react(context, file, thread, comment, emoji, active) {
+      if (!comments.supportsCommentReactions) throw new WorkspaceError("precondition_failed", "The installed comment service does not support reactions.");
+      return asked(() => comments.setCommentReaction({ unitID: file, threadID: thread, replyID: comment, emoji, active }, as(context)));
+    },
+    async threads(context, file, thread, range) {
       // Reading the document asks whether the caller may read it, and for a protected one whether from here.
       const { snapshot, kind } = await collaboration.read(callerOf(context), file);
       const places = commentLocations(kind, snapshot).filter((entry) => thread === undefined || entry.thread.threadId === thread);
+      const start = range?.cursor === undefined ? 0 : places.findIndex((entry) => entry.thread.threadId === range.cursor);
+      if (start < 0) return [];
+      const take = range?.take ?? places.length;
       const found: KeptThread[] = [];
-      for (let at = 0; at < places.length; at += PAGE) {
-        const page = places.slice(at, at + PAGE);
+      // An anchor can outlive its thread. Count only threads the service actually returned.
+      for (let at = start; at < places.length && found.length < take;) {
+        const page = places.slice(at, at + Math.min(PAGE, take - found.length));
+        at += page.length;
         const { comments: kept, users } = await asked(() => comments.listComments({ unitID: file, threadIDs: page.map((entry) => entry.thread.threadId) }, as(context)));
         for (const { subUnitId, thread: placed } of page) {
           const replies = kept[placed.threadId]?.replies ?? [];
           if (!replies.length) continue;
           found.push({
             threadId: placed.threadId, resolved: kept[placed.threadId].solved === CommentSolvedStatus.Solved, place: placeOf(kind, snapshot, subUnitId, placed),
-            comments: replies.map((reply) => ({ commentId: reply.replyId, author: { id: reply.userId, name: users[reply.userId]?.name || reply.userId }, body: commentBody(reply.content), content: reply.content, createdAt: Number(reply.createTimestamp) })),
+            comments: replies.map((reply) => ({
+              commentId: reply.replyId, attachments: reply.attachments, reactions: reply.reactions,
+              ...(reply.replyToCommentId !== undefined ? { replyToCommentId: reply.replyToCommentId } : {}),
+              author: { id: reply.userId, name: users[reply.userId]?.name || reply.userId }, body: commentBody(reply.content), content: reply.content, createdAt: Number(reply.createTimestamp),
+            })),
           });
         }
       }
       return found;
     },
-    async start(context, file, place, body) {
+    async start(context, file, place, body, attachments) {
       const caller = callerOf(context);
       const { snapshot, revision, kind } = await collaboration.read(caller, file);
       const { subUnitId, ref, range } = anchorOf(kind, snapshot, place);
-      const thread = await asked(() => comments.addComment({ unitID: file, content: JSON.stringify(body), mentions: [] }, as(context)));
+      const thread = await asked(() => comments.addComment({ unitID: file, content: JSON.stringify(body), mentions: [], ...attachmentInput(attachments) }, as(context)));
       const { threadId, replies: [root] } = thread;
       try {
-        // As an editor sends it: for a document's words the server makes the mark itself (doc-comment-anchor.ts).
+        // The SDK derives the same mark for programmatic and interactive comments.
         await collaboration.submit(caller, file, [{ id: AddCommentMutation.id, params: {
-          unitId: file, subUnitId, ...(range ? { workspaceDocAnchor: true } : {}),
+          unitId: file, subUnitId, ...(range ? { deriveDocumentCommentAnchor: true } : {}),
           comment: { id: root.replyId, threadId, ref, personId: context.actor.id, dT: getDT(), unitId: file, subUnitId, text: body, ...range },
         } }], revision);
       } catch (error) {
@@ -170,11 +200,15 @@ export function officeComments({ comments, collaboration }: { comments: UniverCo
       }
       return { threadId, commentId: root.replyId };
     },
-    async reply(context, file, thread, body) {
-      const reply = await asked(() => comments.replyComment({ unitID: file, threadID: thread, content: JSON.stringify(body), mentions: [] }, as(context)));
+    async reply(context, file, thread, body, replyToCommentId, attachments) {
+      if (replyToCommentId !== undefined && !comments.supportsReplyToCommentId) {
+        throw new WorkspaceError("precondition_failed", "The installed comment service does not support replies to a specific comment.");
+      }
+      const request = { unitID: file, threadID: thread, content: JSON.stringify(body), mentions: [], ...attachmentInput(attachments), ...(replyToCommentId !== undefined ? { replyToCommentId } : {}) };
+      const reply = await asked(() => comments.replyComment(request, as(context)));
       return { threadId: reply.threadId, commentId: reply.replyId };
     },
-    edit: (context, file, thread, comment, body) => asked(() => comments.editComment({ unitID: file, threadID: thread, replyID: comment, content: JSON.stringify(body), mentions: [] }, as(context))),
+    edit: (context, file, thread, comment, body, attachments) => asked(() => comments.editComment({ unitID: file, threadID: thread, replyID: comment, content: JSON.stringify(body), mentions: [], ...attachmentInput(attachments) }, as(context))),
     async remove(context, file, thread, comment) {
       await asked(() => comments.deleteComment({ unitID: file, threadID: thread, ...(comment !== undefined ? { replyID: comment } : {}) }, as(context)));
       if (comment !== undefined && comment !== thread) return;
