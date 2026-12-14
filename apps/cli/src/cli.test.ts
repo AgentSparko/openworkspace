@@ -16,23 +16,26 @@ import { exitCodes, main, type Stored, type Terminal } from "./cli.ts";
 const SERVER = "http://workspace.test";
 
 const catalog = [
-  { id: "drive.file.list", kind: "query", description: "Lists the caller's files.", input: { type: "object" }, channels: ["http", "mcp"], availability: { state: "ready" } },
-  { id: "chat.message.send", kind: "command", description: "Sends a message.", input: { type: "object" }, channels: ["http"], availability: { state: "not_enabled", reason: "Your organization has turned chat off." } },
+  { id: "drive.file.list", kind: "query", description: "Lists the caller's files.", input: { type: "object" }, channels: ["http", "cli", "mcp"], availability: { state: "ready" } },
+  { id: "drive.admin.file.search", kind: "query", description: "Searches files.", channels: ["http", "cli"], availability: { state: "ready" },
+    input: { type: "object", properties: { query: { type: "string" }, after: { type: "string" }, limit: { type: "integer" } } } },
+  { id: "chat.message.send", kind: "command", description: "Sends a message.", input: { type: "object" }, channels: ["http", "cli"], availability: { state: "not_enabled", reason: "Your organization has turned chat off." } },
   {
-    id: "drive.folder.create", kind: "command", description: "Makes a folder.", channels: ["http", "mcp"], availability: { state: "ready" },
+    id: "drive.folder.create", kind: "command", description: "Makes a folder.", channels: ["http", "cli", "mcp"], availability: { state: "ready" },
     input: { type: "object", required: ["name"], properties: { name: { type: "string", description: "What to call it." }, folder: { type: "string" }, project: { type: "boolean" } } },
   },
   {
-    id: "drive.file.update", kind: "command", description: "Renames, moves or stars a file.", channels: ["http"], availability: { state: "ready" },
+    id: "drive.file.update", kind: "command", description: "Renames, moves or stars a file.", channels: ["http", "cli"], availability: { state: "ready" },
     input: { type: "object", required: ["id"], properties: { id: { type: "string" }, name: { type: "string" }, folder: { type: ["string", "null"] }, starred: { type: "boolean" }, maxCount: { type: "integer" }, tags: { type: "array", items: { type: "string" } } } },
   },
-  { id: "office.document.export", kind: "command", description: "Exports a document.", execution: "task", channels: ["http"], availability: { state: "ready" }, input: { type: "object", required: ["id"], properties: { id: { type: "string" } } } },
-  { id: "admin.setting.list", kind: "query", description: "Settings.", input: { type: "object" }, channels: ["http"], availability: { state: "ready" } },
-  { id: "admin.event.list", kind: "query", description: "Events.", input: { type: "object", properties: { type: { type: "string" }, limit: { type: "integer" } } }, channels: ["http"], availability: { state: "ready" } },
+  { id: "office.document.export", kind: "command", description: "Exports a document.", execution: "task", channels: ["http", "cli"], availability: { state: "ready" }, input: { type: "object", required: ["id"], properties: { id: { type: "string" } } } },
+  { id: "admin.setting.list", kind: "query", description: "Settings.", input: { type: "object" }, channels: ["http", "cli"], availability: { state: "ready" } },
+  { id: "admin.event.list", kind: "query", description: "Events.", input: { type: "object", properties: { type: { type: "string" }, limit: { type: "integer" } } }, channels: ["http", "cli"], availability: { state: "ready" } },
+  { id: "workspace.request.decide", kind: "command", description: "Only in the browser.", input: { type: "object" }, channels: ["http"], leftOut: { cli: "Decide in the browser." }, availability: { state: "ready" } },
   { id: "drive.admin.access.grant", kind: "command", description: "Not for this channel.", input: { type: "object" }, channels: ["mcp"], availability: { state: "ready" } },
-  { id: "admin.event.purge", kind: "command", description: "Purges events.", input: { type: "object" }, channels: ["http"], availability: { state: "ready" } },
+  { id: "admin.event.purge", kind: "command", description: "Purges events.", input: { type: "object" }, channels: ["http", "cli"], availability: { state: "ready" } },
   {
-    id: "office.sheet.reshape", kind: "command", description: "Changes a sheet's shape.", channels: ["http"], availability: { state: "ready" },
+    id: "office.sheet.reshape", kind: "command", description: "Changes a sheet's shape.", channels: ["http", "cli"], availability: { state: "ready" },
     input: { type: "object", required: ["id", "change"], properties: { id: { type: "string" }, sheet: { type: "string" }, change: { type: "string" }, at: { type: ["string", "integer"] } } },
   },
 ];
@@ -87,6 +90,17 @@ function fakeServer() {
         if (url.pathname === "/workspace-api/capabilities/identity.connection.get") {
           return answer(200, { app: "cli-1", name: "Open Workspace CLI", grant: "g-1", person: { id: "grace", name: "Grace", email: "grace@example.com" },
             workspace: { id: "default", name: "Acme" }, scopes: ["read", "write"], ...(trusted ? { trustedUntil: trusted } : {}) });
+        }
+        if (url.pathname === "/workspace-api/capabilities/workspace.request.decide") {
+          assert.equal(new Headers(init.headers).get("X-Workspace-Client"), "cli");
+          return answer(400, { code: "unsupported", message: "workspace.request.decide is not offered over cli." });
+        }
+        if (url.pathname === "/workspace-api/capabilities/drive.admin.file.search") {
+          const { query, after, limit } = JSON.parse(String(init.body));
+          assert.equal(limit, 1);
+          if (query === "loop") return answer(200, [{ id: "f1" }]);
+          assert.equal(query, "Budget");
+          return answer(200, after === "f2" ? [] : [{ id: after === "f1" ? "f2" : "f1" }]);
         }
         if (url.pathname === "/workspace-api/capabilities/drive.file.list") return answer(200, [{ id: "f1", kind: "sheet", name: "Budget" }]);
         if (url.pathname === "/workspace-api/capabilities/drive.folder.create") {
@@ -204,6 +218,14 @@ test("login signs in with a device code, keeps the tokens for its owner alone, a
   assert.ok(out.some((line) => /^chat\.message\.send\s+command\s+not_enabled: Your organization has turned chat off\.$/.test(line)));
   assert.ok(!out.some((line) => line.startsWith("drive.admin.access.grant")), "what is not served over HTTP is not listed");
 
+  assert.ok(!out.some((line) => line.startsWith("workspace.request.decide")), "browser-only actions are not CLI commands");
+  assert.equal(await run("workspace", "request", "decide", "--help"), exitCodes.unsupported);
+  assert.match(err.pop()!, /unsupported: Decide in the browser/);
+  assert.equal(await run("workspace", "request", "decide", "--json"), exitCodes.unsupported);
+  assert.equal(JSON.parse(err.pop()!).code, "unsupported");
+  assert.equal(await run("workspace", "request", "unknown"), exitCodes.usage);
+  assert.doesNotMatch(err.pop()!, /workspace request decide/);
+
   // A refusal says why; input that is not JSON is caught before anything is sent.
   assert.equal(await run("call", "admin.setting.list", '{"scope":"organization"}'), exitCodes.forbidden);
   assert.equal(err.pop(), "forbidden: Only the organization's administrators see its settings.");
@@ -249,7 +271,18 @@ async function signedIn(context: TestContext) {
   return { server, run, ...used };
 }
 
-test("every capability served over HTTP is a command, its flags read by its input schema (X2, AGF-006)", async (context) => {
+test("admin file search follows its cursor with the same filters and stops on a repeated id", async (context) => {
+  const { run, out, err } = await signedIn(context);
+  const search = ["drive", "admin", "file", "search", "--all", "--limit", "1", "--query"];
+  assert.equal(await run(...search, "Budget"), 0);
+  assert.deepEqual(JSON.parse(out.pop()!), [{ id: "f1" }, { id: "f2" }]);
+  assert.equal(await run(...search, "Budget", "--after", "f1", "--table"), 0);
+  assert.equal(out.pop(), "f2");
+  assert.equal(await run(...search, "loop"), exitCodes.failed);
+  assert.match(err.pop()!, /repeated cursor/);
+});
+
+test("every HTTP capability offered to the CLI is a command, its flags read by its input schema (X2, AGF-006)", async (context) => {
   const { run, out, err, server } = await signedIn(context);
   const last = () => JSON.parse(out.splice(0).join("\n")) as Record<string, unknown>;
   out.length = 0;
@@ -284,7 +317,7 @@ test("every capability served over HTTP is a command, its flags read by its inpu
   assert.equal(await run("drive", "file", "list", "--table"), 0);
   assert.deepEqual(out.splice(0), ["id  kind   name", "f1  sheet  Budget"]);
 
-  // Only what is served over HTTP is a command here; an unknown one lists its module's commands.
+  // An unknown command lists the commands of its module.
   assert.equal(await run("drive", "admin", "access", "grant"), exitCodes.usage);
   assert.match(err.pop()!, /^drive admin access grant is not a command\.\n\nThe commands of drive:\n {2}drive file list/);
 
@@ -504,7 +537,7 @@ function askingServer() {
   const fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(String(input));
     if (url.pathname === "/workspace-api/capabilities") {
-      return answer(200, [{ id: "todos.item.delete", kind: "command", description: "Deletes a to-do.", channels: ["http"], availability: { state: "ready" }, input: { type: "object", required: ["id"], properties: { id: { type: "string" } } } }]);
+      return answer(200, [{ id: "todos.item.delete", kind: "command", description: "Deletes a to-do.", channels: ["http", "cli"], availability: { state: "ready" }, input: { type: "object", required: ["id"], properties: { id: { type: "string" } } } }]);
     }
     if (url.pathname === "/workspace-api/capabilities/todos.item.delete") {
       const key = new Headers(init.headers).get("idempotency-key");

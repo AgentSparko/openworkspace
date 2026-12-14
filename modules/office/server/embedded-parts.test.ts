@@ -213,6 +213,8 @@ test("OD2: a conversion's files stay with the SDK, which sweeps them, and a pict
   }
 
   // The sweep reaches what a conversion left, through the adapters answered here, and never a picture.
+  // The sweep compares timestamps strictly. Both transfers can otherwise share its millisecond.
+  for (const id of [imported.fileID, result.fileID]) sdk.records.set(id, { ...sdk.records.get(id)!, createdAt: 1 });
   const swept = await files.cleanupExpiredFiles({ retentionMs: 0 }, { userID: "system" });
   assert.equal(swept.deleted, 2);
   assert.deepEqual([...sdk.records.keys()], [old.fileID]);
@@ -326,7 +328,8 @@ test("OD2: the picture that fills a shape, a background and a placeholder's imag
   assert.ok(made.resources[0].data.includes(name));
   // Text that is under the same key and is no part of the file stays as it is.
   const link = { links: [{ source: "Coal", target: "Power" }] };
-  assert.equal(await partsToInline(link, async () => undefined), 0);
+  assert.equal(await partsToInline(link, async () => undefined, { requirePictures: true }), 0);
+  await assert.rejects(partsToInline(content(name, "UUID"), async () => undefined, { requirePictures: true }), /unavailable for printing/);
   assert.deepEqual(link, { links: [{ source: "Coal", target: "Power" }] });
 });
 

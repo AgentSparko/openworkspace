@@ -16,7 +16,7 @@ const accountPassword = accountRoutes.setPassword;
  * API with the person's token, under the same checks as the page and every other program (ARC-04, ADM-06). There are
  * no personal access tokens to paste (decision 0023): `login` asks the person to confirm a code in their browser.
  *
- * Every capability served over HTTP is a command of its own, made from the catalog the server answers with
+ * Every HTTP capability offered to the CLI is a command of its own, made from the catalog the server answers with
  * (AGF-006): `drive folder create --name Plans` is `drive.folder.create` with `{ "name": "Plans" }`, its flags read
  * by the capability's input schema. A new module's capabilities are commands as soon as the server has them.
  *
@@ -79,6 +79,7 @@ interface CatalogEntry {
   description: string;
   input: Schema;
   channels: string[];
+  leftOut?: { cli?: string };
   execution?: "inline" | "task";
   effect?: string;
   availability: { state: string; reason?: string };
@@ -636,8 +637,11 @@ async function perform(terminal: Terminal, session: Session, id: string, input: 
 async function catalogOf(terminal: Terminal, session: Session) {
   const answer = await call(terminal, session, routes.capabilities);
   if (!answer.ok) throw refused("The catalog", answer.status, answer.body);
+  // Keep HTTP entries for explicit invocations. The server's channel check returns unsupported (exit 9).
   return (answer.body as CatalogEntry[]).filter((entry) => entry.channels.includes("http"));
 }
+
+const offeredToCli = (entry: CatalogEntry) => entry.channels.includes("cli");
 
 const print = (terminal: Terminal, value: unknown) => terminal.out(JSON.stringify(value, null, 2));
 
@@ -761,6 +765,28 @@ async function inputOf(terminal: Terminal, entry: CatalogEntry, args: string[]) 
   return input;
 }
 
+// This search defines the last file id as its cursor. Other lists can use opaque cursors or an input named all.
+function canPage(entry: CatalogEntry) {
+  const fields = (entry.input?.properties ?? {}) as Record<string, Schema>;
+  return entry.kind === "query" && entry.id === "drive.admin.file.search" && !fields.all
+    && types(fields.after).has("string") && types(fields.limit).has("integer");
+}
+
+async function allFiles(terminal: Terminal, session: Session, id: string, input: Record<string, unknown>) {
+  const files: unknown[] = [];
+  const cursors = new Set([input.after]);
+  let after = input.after;
+  for (;;) {
+    const page = await run(terminal, session, id, { ...input, after });
+    if (!Array.isArray(page)) throw new CliError("Expected a list of files from " + id);
+    files.push(...page);
+    if (!page.length || (typeof input.limit === "number" && page.length < input.limit)) return files;
+    after = page.at(-1)?.id;
+    if (typeof after !== "string" || !after || cursors.has(after)) throw new CliError("The file search returned a missing or repeated cursor.");
+    cursors.add(after);
+  }
+}
+
 function describe(terminal: Terminal, entry: CatalogEntry) {
   const properties = (entry.input?.properties ?? {}) as Record<string, Schema>;
   const required = new Set(Array.isArray(entry.input?.required) ? entry.input.required.map(String) : []);
@@ -768,6 +794,7 @@ function describe(terminal: Terminal, entry: CatalogEntry) {
   terminal.out("");
   terminal.out(entry.description);
   if (entry.availability.state !== "ready") terminal.out(`\nNot ready here: ${entry.availability.reason ?? entry.availability.state}`);
+  if (canPage(entry)) terminal.out("  --all  Follow the last file id until the search ends. --limit sets each page size.");
   const names = Object.keys(properties);
   if (!names.length) return;
   terminal.out("");
@@ -798,11 +825,14 @@ async function generated(terminal: Terminal, session: Session, words: string[], 
     if (entry) used = length;
   }
   if (!entry) {
-    const near = catalog.filter((candidate) => candidate.id.startsWith(`${words[0]}.`)).map((candidate) => `  ${candidate.id.split(".").join(" ")}`);
+    const near = catalog.filter(offeredToCli).filter((candidate) => candidate.id.startsWith(`${words[0]}.`)).map((candidate) => `  ${candidate.id.split(".").join(" ")}`);
     throw usageError(`${words.join(" ")} is not a command.${near.length ? `\n\nThe commands of ${words[0]}:\n${near.join("\n")}` : `\n\n${usage}`}`);
   }
   const rest = [...words.slice(used), ...args];
   if (flag(rest, "--help")) {
+    if (!offeredToCli(entry)) {
+      throw refused(entry.id, 400, { code: "unsupported", message: entry.leftOut?.cli ?? `${entry.id} is not offered over cli.` });
+    }
     describe(terminal, entry);
     return exitCodes.ok;
   }
@@ -810,9 +840,13 @@ async function generated(terminal: Terminal, session: Session, words: string[], 
   const command = entry.kind === "command";
   const key = argument(rest, "--key") ?? (command && !entry.oneTimeResult ? `cli-${randomUUID()}` : undefined);
   const asTable = flag(rest, "--table");
+  const all = canPage(entry) && flag(rest, "--all");
   const waiting = waitOptions(rest);
   const input = await inputOf(terminal, entry, rest);
-  let answer = command ? await perform(terminal, session, entry.id, input, key, approvalOf(terminal, waiting, json)) : await run(terminal, session, entry.id, input, key);
+  let answer: unknown;
+  if (command) answer = await perform(terminal, session, entry.id, input, key, approvalOf(terminal, waiting, json));
+  else if (all) answer = await allFiles(terminal, session, entry.id, input);
+  else answer = await run(terminal, session, entry.id, input, key);
   let code: number = exitCodes.ok;
   if (waiting.given && entry.execution === "task" && answer && typeof answer === "object" && "id" in answer && "state" in answer) {
     answer = await follow(terminal, session, String((answer as { id: string }).id));
@@ -1078,7 +1112,8 @@ export async function main(argv: string[], terminal: Terminal, env: Record<strin
       case "whoami":
         return await status(terminal, await sessionOf(terminal, server), jsonErrors);
       case "capabilities": {
-        for (const entry of await catalogOf(terminal, await sessionOf(terminal, server))) {
+        const catalog = await catalogOf(terminal, await sessionOf(terminal, server));
+        for (const entry of catalog.filter(offeredToCli)) {
           terminal.out(`${entry.id.padEnd(36)} ${entry.kind.padEnd(8)} ${entry.availability.state === "ready" ? "ready" : `${entry.availability.state}: ${entry.availability.reason ?? ""}`}`);
         }
         return exitCodes.ok;
