@@ -33,6 +33,12 @@ const { values } = parseArgs({ options: {
   baseRate: { type: "string", default: "60" },
   searchRate: { type: "string", default: "10" },
   searchMode: { type: "string", default: "on" },
+  sendLimit: { type: "string", default: "32" },
+  visibilitySeconds: { type: "string", default: "0" },
+  probeEvery: { type: "string", default: "0" },
+  warmSearchSeconds: { type: "string", default: "0" },
+  liveApi: { type: "string" },
+  searchEngine: { type: "string", default: "database" },
   apiCount: { type: "string" },
   writers: { type: "string" },
   primaryWriter: { type: "boolean", default: false },
@@ -55,6 +61,8 @@ const drainRate = values.drainRate === undefined ? undefined : Number(values.dra
 const { large, metrics, pgCalls, compare, workflowsOnly } = values;
 const profile = values.profile;
 const searchMode = values.searchMode;
+const searchEngine = values.searchEngine;
+assert(searchEngine === "database" || searchEngine === "tantivy");
 assert(searchMode === "on" || searchMode === "idle" || searchMode === "off");
 assert(profile === "office" || profile === "challenge");
 const pools = values.pool.split(",").map(Number);
@@ -71,7 +79,7 @@ if (values.workday) {
 }
 
 export interface SuiteNode { key: string; agent: boolean }
-async function startNode(url: string, directory: string, pool: number, workday?: { worker: boolean; workerOnly?: boolean; bus: string; searchMode?: WorkdayOptions["searchMode"]; suite?: SuiteNode }) {
+async function startNode(url: string, directory: string, pool: number, workday?: { worker: boolean; workerOnly?: boolean; bus: string; searchMode?: WorkdayOptions["searchMode"]; searchEngine?: WorkdayOptions["searchEngine"]; suite?: SuiteNode }) {
   const child = fork(new URL("./enterprise-node.mts", import.meta.url), [], { silent: false });
   const exited = once(child, "exit");
   child.send({ url, directory, pool, metrics, pgCalls: pgCalls || !!workday, workday });
@@ -363,7 +371,13 @@ async function trial(url: string, data: Awaited<ReturnType<typeof seedEnterprise
 }
 
 export async function workdayTrial(url: string, sessions: Session[], options: WorkdayOptions, pool: number, bus = "memory",
-  placement: { primary?: (role: "api" | "worker" | "embedded", connections: number, suite?: SuiteNode) => Promise<Node>; secondWorker?: boolean; agent?: TestAgent } = {}) {
+  placement: {
+    primary?: (role: "api" | "worker" | "embedded", connections: number, suite?: SuiteNode) => Promise<Node>;
+    secondary?: (connections: number, suite?: SuiteNode) => Promise<Node>;
+    worker?: (connections: number, suite?: SuiteNode) => Promise<Node>;
+    secondWorker?: boolean;
+    agent?: TestAgent;
+  } = {}) {
   const { suiteRate, agentEvery } = suiteSchedule(options);
   const apis = workdayPlacement(options, bus !== "memory");
   assert(!options.splitForms || (suiteRate && bus !== "memory"), "The separate Forms host requires a suite and two APIs.");
@@ -385,15 +399,41 @@ export async function workdayTrial(url: string, sessions: Session[], options: Wo
     const started = performance.now();
     if (workerPool) {
       assert(bus !== "memory" && Number.isSafeInteger(workerPool) && workerPool >= 2 && pool - workerPool >= 2 && !placement.secondWorker);
-      separate = placement.primary ? await placement.primary("worker", workerPool, suite)
-        : await startNode(url, join(directory, "worker"), workerPool, { worker: true, workerOnly: true, bus, suite, searchMode: options.searchMode });
+      separate = placement.worker ? await placement.worker(workerPool, suite)
+        : placement.primary ? await placement.primary("worker", workerPool, suite)
+        : await startNode(url, join(directory, "worker"), workerPool, { worker: true, workerOnly: true, bus, suite, searchMode: options.searchMode, searchEngine: options.searchEngine });
     }
     for (let i = 0; i < apis; i++) {
       const worker = i === 0 ? !separate : !!placement.secondWorker;
       const connections = i === 0 ? pool - workerPool : pool;
+      if (i === 1 && placement.secondary) {
+        assert(!worker, "The remote secondary serves the API only.");
+        nodes.push(await placement.secondary(connections, suite));
+        continue;
+      }
       nodes.push(i === 0 && placement.primary
         ? await placement.primary(worker ? "embedded" : "api", connections, suite)
-        : await startNode(url, join(directory, String(i)), connections, { worker, bus, suite, searchMode: options.searchMode }));
+        : await startNode(url, join(directory, String(i)), connections, { worker, bus, suite, searchMode: options.searchMode, searchEngine: options.searchEngine }));
+    }
+    const warm = options.warmSearchSeconds ?? 0;
+    assert(Number.isSafeInteger(warm) && warm >= 0 && warm <= 3600);
+    if (warm) {
+      assert(options.searchMode !== "off" && options.searchEngine === "tantivy");
+      const began = performance.now();
+      const until = began + warm * 1000;
+      for (;;) {
+        const status = await Promise.all(nodes.map(async node => {
+          const response = await fetch(node.address + "/workspace-api/health/ready", { signal: AbortSignal.timeout(10_000) });
+          assert(response.ok);
+          const { search } = await response.json() as { search?: { state: string; docs: number; lag: number } };
+          assert(search, "Missing native search status");
+          return { state: search.state, docs: search.docs, lag: search.lag };
+        }));
+        const current = status.every(item => item.state === "active" && item.docs > 0 && item.lag === 0);
+        console.log(JSON.stringify({ searchWarmMs: Math.round(performance.now() - began), current, status }));
+        if (current || performance.now() >= until) break;
+        await wait(Math.min(10_000, Math.max(0, until - performance.now())));
+      }
     }
     if (options.agentEvery) {
       await configureAgent(url, placement.agent!, (cookie, op, input) => request(nodes[0], { cookie }, op, input));
@@ -469,7 +509,10 @@ if (import.meta.main) {
     if (values.workday) {
       const extra = await seedWorkday(url, seats, data.sessions.slice(0, active).map(row => row.person));
       console.log(JSON.stringify({ counts: { ...data.counts, ...extra } }));
-      const options: WorkdayOptions = { profile, seconds, searchMode, ...schedule, splitForms: values.splitForms,
+      const options: WorkdayOptions = { profile, seconds, searchMode, searchEngine, ...schedule,
+        warmSearchSeconds: Number(values.warmSearchSeconds),
+        liveApi: values.liveApi === undefined ? undefined : Number(values.liveApi),
+        sendLimit: Number(values.sendLimit), visibilitySeconds: Number(values.visibilitySeconds), probeEvery: Number(values.probeEvery), splitForms: values.splitForms,
         apiCount: values.apiCount === undefined ? undefined : Number(values.apiCount), writers: values.writers === undefined ? undefined : Number(values.writers),
         workerPool: Number(values.workerPool),
         soakSeconds: Number(values.soakSeconds), primaryWriter: values.primaryWriter, httpGateway: values.httpGateway, rates: rates.length ? rates : [30, 200],
