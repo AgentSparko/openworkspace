@@ -120,7 +120,7 @@ import { createSubscriptions, subscriptionSettings } from "@open-workspace/serve
 import { subscriptionCapabilities } from "@open-workspace/server-core/subscriptions/capabilities";
 import { taskCapabilities } from "@open-workspace/server-core/tasks/capabilities";
 import { searchReplicas, SEARCH_REPLICAS } from "@open-workspace/server-core/search-replicas";
-import { createClusterService } from "@open-workspace/server-core/cluster";
+import { createClusterService, sharedStores } from "@open-workspace/server-core/cluster";
 import { clusterCapabilities } from "@open-workspace/server-core/cluster/capabilities";
 import { clusterEvents } from "@open-workspace/core/cluster";
 import { handOver, joinRoster, serveJoin } from "./cluster.ts";
@@ -249,6 +249,10 @@ export async function compose(config: Config, available: ServerModule[] = instal
   // A machine that joined for a role without the stores runs that service's own package, not this server (N2).
   if (config.node && !config.node.roles.some((role) => ["api", "collab", "worker", "search", "live"].includes(role))) {
     throw new SettingError(`This machine joined its cluster as ${config.node.roles.join(", ")}, which the workspace server does not run: start that service with the node file in ${config.data}.`);
+  }
+  const stores = { database: config.database, objects: config.storage.kind, bus: config.bus.kind };
+  if (config.node && !sharedStores(stores)) {
+    throw new SettingError("A joined store role requires PostgreSQL, S3-compatible storage and a shared Redis bus (WORKSPACE_BUS).");
   }
   const storage = openBlobStores(config.storage, config.data);
   try {
@@ -383,6 +387,7 @@ export async function compose(config: Config, available: ServerModule[] = instal
   // A task whose step waits for a request asks where the request stands, as it starts waiting and before it runs again (AP3).
   let requests: Requests | undefined;
   const tasks = createTasks({
+    databasePool: config.worker === "embedded" ? () => database.pool() : undefined,
     repository: database.work.tasks, now: machine.taskClock, modulesOff, localize, asked: async (id) => requests?.standing(id),
     // A machine of a cluster takes its leases under its own id, so that they go back when it is removed (N2).
     ...(config.node ? { leasePrefix: `${config.node.node}/` } : {}), ending: (task) => announce?.(task) ?? Promise.resolve(),
@@ -443,7 +448,7 @@ export async function compose(config: Config, available: ServerModule[] = instal
   // The cluster this server belongs to (N2): every installation is a cluster of one at first; machines join by token.
   const cluster = createClusterService({
     repository: database.cluster, audit: database.work.audit, events, notices, sealer: keys, version: release, features,
-    stores: { database: config.database, objects: config.storage.kind }, self: config.node?.node,
+    stores, self: config.node?.node,
     handOver: handOver(config, () => secretKey(config.secretKey, join(config.data, "secret.key"))),
     release: async (node, at) => await database.work.tasks.releaseHeld(`${node}/`, at),
   });
