@@ -82,6 +82,9 @@ export function positionFromCounts(workspace: string, share: number, counts: Tas
 export interface TaskRepository {
   /** Adds a task. When the organization has one of its kind with its idempotency key, answers that one instead. */
   add(task: TaskRecord): Promise<TaskRecord>;
+  /** One admission lock, insert and quota snapshot for idempotent deliveries in one queue.
+   * Returns the counts for workspaces with new records. Replays consume no new capacity. */
+  addDeliveries?(queue: string, records: readonly TaskRecord[]): Promise<{ total: number; largest: number } | undefined>;
   get(id: string): Promise<TaskRecord | undefined>;
   byKey(workspace: string, kind: string, key: string): Promise<TaskRecord | undefined>;
   /** Newest first. */
@@ -102,9 +105,9 @@ export interface TaskRepository {
   /** How many of a queue's tasks run now, under a lease that holds, by organization. */
   running(queue: string, now: number): Promise<Record<string, number>>;
   /** Takes a task for `owner`: running, one more attempt, the lease until `leaseUntil`. */
-  take(id: string, owner: string, now: number, leaseUntil: number): Promise<void>;
+  take(id: string, owner: string, now: number, leaseUntil: number, queue?: string): Promise<void>;
   /** Grant a set of distinct leases selected in the same scheduling transaction. */
-  takeMany?(leases: readonly { id: string; owner: string }[], now: number, leaseUntil: number): Promise<void>;
+  takeMany?(leases: readonly { id: string; owner: string }[], now: number, leaseUntil: number, queue?: string): Promise<void>;
   /** Extends a lease the owner still holds. Answers whether it holds, and whether someone asked the task to stop. */
   /** Writes recovery data only while this lease is current and cancellation has not been requested. */
   saveCheckpoint(id: string, owner: string, now: number, value: unknown): Promise<boolean>;
@@ -112,7 +115,7 @@ export interface TaskRepository {
   /** Ends a task its owner holds. */
   finish(id: string, owner: string, end: TaskEnd): Promise<boolean>;
   /** Return the row for completion hooks only if the same owner still held the lease. */
-  finishAndGet?(id: string, owner: string, end: TaskEnd): Promise<TaskRecord | undefined>;
+  finishAndGet?(id: string, owner: string, end: TaskEnd, queue?: string): Promise<TaskRecord | undefined>;
   /** Gives a task its owner holds back to the queue, for later. */
   reschedule(id: string, owner: string, next: { state: "queued" | "waiting" | "retrying"; runAfter: number; error?: TaskRecord["error"]; waitingFor?: string }): Promise<boolean>;
   /**
@@ -134,5 +137,7 @@ export interface TaskRepository {
   purge(endedBefore: number): Promise<void>;
   /** How many tasks each queue has in each state. */
   counts(): Promise<{ queue: string; state: TaskState; count: number }[]>;
+  /** A named queue bounds standalone scheduling, admission and completion. Unscoped changes cover the whole store. */
+  inQueue?<T>(queue: string, change: (store: TaskRepository) => Promise<T>): Promise<T>;
   atomically<T>(change: (store: TaskRepository) => Promise<T>): Promise<T>;
 }
