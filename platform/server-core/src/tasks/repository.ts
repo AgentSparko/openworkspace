@@ -84,7 +84,9 @@ export interface TaskRepository {
   add(task: TaskRecord): Promise<TaskRecord>;
   /** One admission lock, insert and quota snapshot for idempotent deliveries in one queue.
    * Returns the counts for workspaces with new records. Replays consume no new capacity. */
-  addDeliveries?(queue: string, records: readonly TaskRecord[]): Promise<{ total: number; largest: number } | undefined>;
+  addDeliveries?(queue: string, records: readonly TaskRecord[]): Promise<{ total: number; largest: number; inserted: number } | undefined>;
+  /** Requeue only failed keys while holding the same queue and admission locks as the page insert. */
+  retryFailedKeys?(queue: string, workspace: string, kind: string, keys: string[], at: number): Promise<number>;
   get(id: string): Promise<TaskRecord | undefined>;
   byKey(workspace: string, kind: string, key: string): Promise<TaskRecord | undefined>;
   /** Newest first. */
@@ -103,7 +105,7 @@ export interface TaskRepository {
    */
   due(queue: string, now: number, limit: number, saturated?: readonly string[]): Promise<TaskRecord[]>;
   /** How many of a queue's tasks run now, under a lease that holds, by organization. */
-  running(queue: string, now: number): Promise<Record<string, number>>;
+  running(queue: string, now: number, inspect?: (lease: TaskRecord) => void): Promise<Record<string, number>>;
   /** Takes a task for `owner`: running, one more attempt, the lease until `leaseUntil`. */
   take(id: string, owner: string, now: number, leaseUntil: number, queue?: string): Promise<void>;
   /** Grant a set of distinct leases selected in the same scheduling transaction. */
@@ -116,6 +118,8 @@ export interface TaskRepository {
   finish(id: string, owner: string, end: TaskEnd): Promise<boolean>;
   /** Return the row for completion hooks only if the same owner still held the lease. */
   finishAndGet?(id: string, owner: string, end: TaskEnd, queue?: string): Promise<TaskRecord | undefined>;
+  /** Return results in input order. A stale lease leaves its slot empty even if a newer owner finished the same ID. */
+  completeMany?(queue: string, entries: readonly { id: string; owner: string; output?: unknown }[], at: number): Promise<(TaskRecord | undefined)[]>;
   /** Gives a task its owner holds back to the queue, for later. */
   reschedule(id: string, owner: string, next: { state: "queued" | "waiting" | "retrying"; runAfter: number; error?: TaskRecord["error"]; waitingFor?: string }): Promise<boolean>;
   /**

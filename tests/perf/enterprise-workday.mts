@@ -4,20 +4,49 @@ import { createHistogram } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_PROTOCOL, LIVE_ROUTE, type LiveServerMessage } from "../../platform/core/src/live.ts";
 import type { KnowledgeSearchPage } from "../../platform/core/src/knowledge.ts";
+import { activities, prepareSuite } from "./enterprise-suite.mts";
 import { traffic } from "./chat-traffic.mts";
 
 type Profile = "office" | "challenge";
-export interface WorkdayOptions { seconds: number; baseRate: number; searchRate: number; rates: number[]; profile?: Profile }
+export type SearchMode = "on" | "idle" | "off";
+export interface WorkdayOptions {
+  seconds: number; baseRate: number; searchRate: number; rates: number[];
+  workerPool?: number; soakSeconds?: number; suiteRate?: number; agentEvery?: number; splitForms?: boolean;
+  profile?: Profile; searchMode?: SearchMode; primaryWriter?: boolean; httpGateway?: boolean;
+}
+
+export function suiteSchedule({ suiteRate = 0, agentEvery = 0 }: Pick<WorkdayOptions, "suiteRate" | "agentEvery">) {
+  assert([suiteRate, agentEvery].every(n => Number.isSafeInteger(n) && n >= 0) && (!agentEvery || suiteRate),
+    "Suite rate and agent interval must be nonnegative integers. The agent requires a positive suite rate.");
+  return { suiteRate, agentEvery };
+}
+
+/** Model the gateway's one-writer placement. A reader's Live socket never moves. */
+export function workdayApi(index: number, nodes: number, operation: string, primaryWriter = false) {
+  if (primaryWriter && (operation === "chat.message.send" || operation === "chat.read.mark")) return 0;
+  return index % nodes;
+}
 interface Node {
   address: string;
   resources(): Promise<{ calls: number; micros: number; rss: number; peakKiB: number }>;
 }
 interface Reader { person: string; cookie: string }
 interface Work {
+  worker?: Node;
   call<T>(i: number, operation: string, input: object): Promise<T>;
   exercise(i: number, operation: string): Promise<void>;
+  wal?(): Promise<WalSnapshot>;
   monitor(): (() => Promise<unknown>) | undefined;
   queues(): Promise<{ queue: string; state: string; count: number }[]>;
+}
+
+interface WalSnapshot { bytes: number; images: number; syncs: number | null; reset: string }
+export function walDifference(start: WalSnapshot, end: WalSnapshot) {
+  if (start.reset !== end.reset) return null;
+  const bytes = end.bytes - start.bytes, images = end.images - start.images;
+  const syncs = start.syncs === null || end.syncs === null ? null : end.syncs - start.syncs;
+  if (bytes < 0 || images < 0 || (syncs !== null && syncs < 0)) return null;
+  return { bytes, images, syncs };
 }
 
 const operations = ["calendar.event.list", "todos.item.list", "forms.response.mine", "sites.project.get",
@@ -32,6 +61,16 @@ function distribution() {
       return { count: samples.count, p50: percentile(50), p95: percentile(95), p99: percentile(99) };
     },
   };
+}
+
+// Keep cardinality bounded and never copy an arbitrary peer reason into the evidence.
+export function resetCategory(reason: string) {
+  if (reason.startsWith("Access could not be confirmed")) return "authorizationTimeout";
+  if (reason.startsWith("This connection fell too far behind")) return "backpressure";
+  if (reason.startsWith("This session") || reason.startsWith("The session changed")) return "sessionChanged";
+  if (reason.startsWith("Too much happened") || reason.startsWith("The workspace no longer keeps")
+    || reason.startsWith("What this client missed")) return "replay";
+  return "other";
 }
 
 export function workdayRoom(index: number, rate: number, online: number, profile: Profile = "office") {
@@ -81,7 +120,21 @@ async function search(work: Work, sessions: Reader[], i: number, positive: boole
   checkResults(page, person, word, positive);
 }
 
+// A closed socket can never drain another broadcast. It still counts in the
+// offered and expected audience and its loss still fails the stage.
+export function reachableAudience(room: { first: number; size: number }, offline: ReadonlySet<number>) {
+  if (!offline.size) return room.size;
+  let count = room.size;
+  if (offline.size < room.size) {
+    for (const i of offline) if (i >= room.first && i < room.first + room.size) count--;
+  } else {
+    for (let i = room.first; i < room.first + room.size; i++) if (offline.has(i)) count--;
+  }
+  return count;
+}
+
 interface Broadcast {
+  reachable: number;
   room: ReturnType<typeof workdayRoom>;
   received: Set<number>;
   accept(i: number): void;
@@ -89,22 +142,57 @@ interface Broadcast {
 
 export async function runWorkday(options: WorkdayOptions, nodes: Node[], sessions: Reader[], work: Work) {
   const online = sessions.length - 1;
-  const { seconds, baseRate, searchRate, rates, profile = "office" } = options;
-  assert(online >= 10 && [seconds, baseRate, searchRate, ...rates].every(v => Number.isSafeInteger(v) && v > 0));
+  const { seconds, baseRate, rates, profile = "office", searchMode = "on" } = options;
+  const searchRate = searchMode === "on" ? options.searchRate : 0;
+  assert(online >= 10 && [seconds, baseRate, options.searchRate, ...rates].every(v => Number.isSafeInteger(v) && v > 0));
+  const { suiteRate, agentEvery } = suiteSchedule(options);
+  const setup = performance.now();
+  const requests = new Map<string, ReturnType<typeof distribution>>();
+  async function timed<T>(i: number, operation: string, input: object) {
+    const began = performance.now();
+    try {
+      return await work.call<T>(i, operation, input);
+    } finally {
+      const sample = requests.get(operation) ?? distribution();
+      sample.add(performance.now() - began);
+      requests.set(operation, sample);
+    }
+  }
+  const suite = suiteRate ? await prepareSuite(timed, sessions.slice(0, online).map(session => session.person)) : undefined;
+  if (suite) {
+    await suite("office.edit", 0);
+    console.log(JSON.stringify({ suiteSetupMs: Math.round(performance.now() - setup) }));
+  }
   const sockets: WebSocket[] = [];
   const pending = new Map<string, Broadcast>();
   let latest: { id: string; text: string; reader: number; due: number } | undefined;
   let closed = 0, wrong = 0, resets = 0, duplicate = 0, failures = 0;
+  const offline = new Set<number>();
+  const resetReasons: Record<string, number> = {};
+  const closeCodes: Record<number, number> = {};
   const connect = async (i: number) => {
     const node = nodes[i % nodes.length];
     const ws = new WebSocket(node.address.replace("http:", "ws:") + LIVE_ROUTE, {
       protocols: [LIVE_PROTOCOL], headers: { cookie: sessions[i].cookie, origin: "http://127.0.0.1:4999" },
     });
     sockets.push(ws);
-    ws.onclose = () => { closed++; };
+    ws.onclose = ({ code }) => {
+      closed++;
+      offline.add(i);
+      for (const [id, item] of pending) {
+        if (i < item.room.first || i >= item.room.first + item.room.size || item.received.has(i)) continue;
+        item.reachable--;
+        if (item.received.size === item.reachable) pending.delete(id);
+      }
+      closeCodes[code] = (closeCodes[code] ?? 0) + 1;
+    };
     ws.onmessage = ({ data }) => {
       const frame: LiveServerMessage = JSON.parse(String(data));
-      if (frame.type === "reset") resets++;
+      if (frame.type === "reset") {
+        resets++;
+        const reason = resetCategory(frame.reason);
+        resetReasons[reason] = (resetReasons[reason] ?? 0) + 1;
+      }
       if (frame.type === "error") failures++;
       if (frame.type !== "event") return;
       const { event } = frame;
@@ -118,7 +206,7 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
       if (item.received.has(i)) { duplicate++; return; }
       item.received.add(i);
       item.accept(i);
-      if (item.received.size === item.room.size) pending.delete(id);
+      if (item.received.size === item.reachable) pending.delete(id);
     };
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(Error("Live handshake timeout")), 30_000);
@@ -127,16 +215,20 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
     });
     ws.send(JSON.stringify({ type: "subscribe", types: ["chat.*"] }));
   };
-  const resources = () => Promise.all(nodes.map(node => node.resources()));
+  const processes = work.worker ? [...nodes, work.worker] : nodes;
+  const resources = () => Promise.all(processes.map(node => node.resources()));
   const verify = () => assert.deepEqual({ wrong, closed, resets, duplicate, failures }, { wrong: 0, closed: 0, resets: 0, duplicate: 0, failures: 0 });
   async function stage(name: string, base: number, searches: number, posts: number, duration: number) {
+    requests.clear();
     const stats = new Map<string, { offered: number; errors: number; missed: number; times: ReturnType<typeof distribution> }>();
     const jobs = new Set<Promise<void>>();
     // Only concurrent edits contend for the same expected contact version.
     const editing = new Set<number>();
+    const editingOriginal = new Set<string>();
     const push = distribution(), lag = distribution(), ordinary = distribution();
     let planned = 0, expected = 0, received = 0, sent = 0, ack = 0, read = 0, sending = 0;
     const skipped = { deadline: 0, requests: 0, senders: 0, broadcasts: 0, session: 0 };
+    const before = await work.wal?.();
     const first = await resources();
     const monitor = work.monitor();
     const start = performance.now();
@@ -154,7 +246,7 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
       const pendingJob = task().then(() => {
         const elapsed = performance.now() - due;
         stat.times.add(elapsed);
-        if (!id.startsWith("chat.message.") && id !== "knowledge.search" && id !== "chat.read.mark") ordinary.add(elapsed);
+        if (!id.startsWith("suite.") && !id.startsWith("chat.message.") && id !== "knowledge.search" && id !== "chat.read.mark") ordinary.add(elapsed);
       }, error => {
         if (!stat.errors++) console.error(name, id, error instanceof Error ? error.message.slice(0, 150) : "failed");
       }).finally(() => jobs.delete(pendingJob));
@@ -169,7 +261,8 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
       expected += room.size;
       sent++;
       sending++;
-      pending.set(id, { room, received: new Set(), accept(i) {
+      const reachable = reachableAudience(room, offline);
+      if (reachable) pending.set(id, { room, reachable, received: new Set(), accept(i) {
         received++;
         push.add(performance.now() - due);
         if (i !== reader) return;
@@ -191,14 +284,47 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
       });
     };
 
+    // Take progress samples without pausing arrivals or draining in-flight work.
+    let sample = Promise.resolve();
+    const interval = duration > 60 ? setInterval(() => {
+      const elapsed = Math.round((performance.now() - start) / 1000);
+      if (elapsed >= duration) return;
+      const progress = { elapsed, sent, ack, read, expected, received, closed, closeCodes, wrong, failures, resets, resetReasons, duplicate,
+        pending: pending.size, missed: [...stats.values()].reduce((n, op) => n + op.missed, 0), push: push.summary() };
+      sample = sample.then(async () => {
+        const current = await resources();
+        console.log(JSON.stringify({ progress, rss: current.map(node => node.rss),
+          micros: current.map((node, i) => node.micros - first[i].micros), queues: await work.queues() }));
+      }).catch(() => { process.exitCode = 1; });
+    }, 60_000) : undefined;
+
     // Each traffic stream keeps its own wall schedule even if the others stall.
-    const schedule = async (rate: number, kind: "office" | "search" | "chat") => {
-      for (let index = 0; index < duration * rate; index++) {
-        const due = start + index * 1000 / rate;
+    const schedule = async (rate: number, kind: "office" | "search" | "chat" | "suite" | "agent") => {
+      const count = kind === "agent" ? Math.ceil(duration / agentEvery) : duration * rate;
+      for (let index = 0; index < count; index++) {
+        const due = start + (kind === "agent" ? index * agentEvery * 1000 : index * 1000 / rate);
         while (performance.now() < due) await sleep(Math.max(1, due - performance.now()));
         const now = performance.now();
         lag.add(now - due);
         const i = (index * 7919 + (kind === "search" ? 17 : 0)) % online;
+        if (kind === "suite" || kind === "agent") {
+          const activity = kind === "agent" ? "agent.execute" : activities[index % activities.length];
+          const key = "suite." + activity;
+          const serial = activity === "office.edit" || activity === "sites.edit";
+          const reason = now >= start + duration * 1000 ? "deadline" : jobs.size >= 128 ? "requests"
+            : serial && editingOriginal.has(key) ? "session" : undefined;
+          if (reason) {
+            skipped[reason]++;
+            record(key).missed++;
+          } else {
+            if (serial) editingOriginal.add(key);
+            run(key, due, async () => {
+              try { await suite!(activity, i); }
+              finally { if (serial) editingOriginal.delete(key); }
+            });
+          }
+          continue;
+        }
         const op = kind === "search" ? "knowledge.search" : kind === "chat" ? "chat.message.send"
           : index % 32 === 0 ? "drive.file.search" : index % 32 === 9 ? "chat.conversation.list"
           : index % 32 === 18 ? "organization.department.members" : operations[index % operations.length];
@@ -222,7 +348,14 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
         }
       }
     };
-    await Promise.all([schedule(base, "office"), schedule(searches, "search"), schedule(posts, "chat")]);
+    try {
+      await Promise.all([schedule(base, "office"), schedule(searches, "search"), schedule(posts, "chat"),
+        ...(name === "mixed" && suite ? [schedule(suiteRate, "suite"), ...(agentEvery ? [schedule(agentEvery, "agent")] : [])] : []),
+      ]);
+    } finally {
+      clearInterval(interval);
+      await sample;
+    }
     await sleep(Math.max(0, start + duration * 1000 - performance.now()));
     const cutoff = { ack, received, read, inFlight: jobs.size, incomplete: pending.size };
     const stop = performance.now();
@@ -233,9 +366,13 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
     const summary = Object.fromEntries([...stats].map(([key, { times, ...stat }]) => [key, { ...stat, ...times.summary() }]));
     const drainMs = Math.round(performance.now() - stop);
     const queues = await work.queues();
-    const report = { name, profile, duration, base, searches, posts, online, cutoff, skipped, sent, ack, planned, expected, received, read,
-      wrong, duplicate, resets, failures, closed, drainMs, health, queues,
+    const after = await work.wal?.();
+    const report = { name, profile, searchMode, suiteRate, agentEvery, splitForms: !!options.splitForms, apis: nodes.length, workerPool: options.workerPool ?? 0, primaryWriter: !!options.primaryWriter, httpGateway: !!options.httpGateway, duration, base, searches, posts, online, cutoff, skipped, sent, ack, planned, expected, received, read,
+      wrong, duplicate, resets, resetReasons, failures, closed, closeCodes, drainMs, health, queues,
+      ...(requests.size && { suiteRequests: Object.fromEntries([...requests].map(([key, times]) => [key, times.summary()])) }),
+      ...(before && after && { wal: walDifference(before, after) }),
       calls: drained.reduce((total, node, i) => total + node.calls - first[i].calls, 0),
+      callsByNode: drained.map((node, i) => node.calls - first[i].calls),
       cores: used.map((sample, i) => (sample.micros - first[i].micros) / (stop - start) / 1000),
       rssMiB: used.map(sample => Math.round(sample.rss / 1048576)), peakMiB: drained.map(sample => Math.round(sample.peakKiB / 1024)),
       lag: lag.summary(), ordinary: ordinary.summary(), push: push.summary(), operations: summary };
@@ -256,13 +393,21 @@ export async function runWorkday(options: WorkdayOptions, nodes: Node[], session
       await Promise.all(sessions.slice(i, i + 32).map((_, j) => connect(i + j)));
     }
     console.log(JSON.stringify({ connected: sockets.length, connectMs: Math.round(performance.now() - began) }));
-    await search(work, sessions, 0, true);
-    await search(work, sessions, 1, false);
+    if (searchMode !== "off") {
+      await search(work, sessions, 0, true);
+      await search(work, sessions, 1, false);
+    }
     await stage("warm", 0, 0, 1, 1);
     await stage("office", baseRate, 0, 0, seconds);
     await stage("search", baseRate, searchRate, 0, seconds);
-    for (const rate of rates) await stage("mixed", baseRate, searchRate, rate, seconds);
+    const duration = options.soakSeconds || seconds;
+    assert(Number.isSafeInteger(duration) && duration > 0);
+    for (const rate of rates) await stage("mixed", baseRate, searchRate, rate, duration);
     await stage("recovery", baseRate, 0, 0, seconds);
+    if (searchMode === "off") {
+      verify();
+      return;
+    }
     // Drained sockets do not imply a current search index. Check the last admitted
     // message from the recipient and from an employee outside all active rooms.
     assert(latest);

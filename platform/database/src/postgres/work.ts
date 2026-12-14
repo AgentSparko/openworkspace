@@ -11,6 +11,7 @@ import {
   type AuditRow, type IdempotencyRow, type RequestRow, type TaskRow,
 } from "../schema/work.ts";
 import { commitOutcome, keyOf, lockResource, repositoryOf, resourceSpace, type PostgresDatabase, type Queryable } from "./database.ts";
+import { credentialReads } from "./credential-reads.ts";
 
 /* The platform's own stores in PostgreSQL (schema/work.ts), with SQLite's rules. Each joins a transaction it is called in. */
 
@@ -40,6 +41,7 @@ export function postgresTasks(database: PostgresDatabase): TaskRepository {
       // Count with a fresh snapshot after acquiring it, and only charge rows we inserted.
       await on.query("SELECT pg_advisory_xact_lock($1, $2)", [resourceSpace("task-admission"), keyOf(queue)]);
       const changed = new Set<string>();
+      let inserted = 0;
       for (let offset = 0; offset < records.length; offset += 200) {
         const args: unknown[] = [];
         const tuples = records.slice(offset, offset + 200).map(record => {
@@ -51,13 +53,20 @@ export function postgresTasks(database: PostgresDatabase): TaskRepository {
         const result = await on.query<{ workspace_id: string }>(`INSERT INTO tasks (${taskColumns}) VALUES ${tuples.join(",")}
           ON CONFLICT (workspace_id, kind, idempotency_key) DO NOTHING RETURNING workspace_id`, args);
         for (const row of result.rows) changed.add(row.workspace_id);
+        inserted += result.rows.length;
       }
       if (!changed.size) return;
       const result = await on.query<{ total: number; largest: number }>(`
         SELECT SUM(n)::int AS total, MAX(n) FILTER (WHERE workspace_id=ANY($2::text[]))::int AS largest
         FROM (SELECT workspace_id, COUNT(*) AS n FROM tasks WHERE queue=$1 AND state IN (${WAITING}) GROUP BY workspace_id) counts`,
       [queue, [...changed]]);
-      return result.rows[0];
+      return { ...result.rows[0], inserted };
+    },
+    async retryFailedKeys(on, queue, workspace, kind, keys, at) {
+      const result = await on.query(`UPDATE tasks SET state='queued', attempts=0, run_after=$5, error=NULL, ended_at=NULL, cancel_requested=0
+        WHERE queue=$1 AND workspace_id=$2 AND kind=$3 AND state='failed' AND idempotency_key=ANY($4::text[])`,
+      [queue, workspace, kind, keys, at]);
+      return result.rowCount ?? 0;
     },
     async add(on, task) {
       // Joined publishers can hold different stores' locks. Order them by queue before
@@ -129,14 +138,23 @@ export function postgresTasks(database: PostgresDatabase): TaskRepository {
       UNION ALL
       (SELECT * FROM tasks WHERE queue = $1 AND state = 'running' AND lease_until < $2 AND workspace_id <> ALL($4::text[]) ORDER BY priority, created_at, id LIMIT $3)
     ) AS due_tasks ORDER BY priority, created_at, id LIMIT $3`, [queue, now, limit, saturated]),
-    async running(on, queue, now) {
+    async running(on, queue, now, inspect) {
       // Heartbeats and retries run outside the scheduling transaction. Lock just the expired
       // leases through selection and takeover. If a heartbeat won, count its new lease.
-      const found = await on.query<{ workspace_id: string; n: number }>(
-        `SELECT workspace_id, COUNT(*)::integer AS n FROM tasks AS candidate
+      const live = `FROM tasks AS candidate
           WHERE queue = $1 AND state = 'running' AND CASE WHEN lease_until >= $2 THEN true ELSE
             (SELECT lease_until >= $2 FROM tasks WHERE id = candidate.id AND state = 'running' FOR NO KEY UPDATE)
-          END GROUP BY workspace_id`, [queue, now]);
+          END`;
+      if (inspect) {
+        const counts: Record<string, number> = {};
+        for (const task of await rows(on, `SELECT * ${live}`, [queue, now])) {
+          inspect(task);
+          counts[task.workspace] = (counts[task.workspace] ?? 0) + 1;
+        }
+        return counts;
+      }
+      const found = await on.query<{ workspace_id: string; n: number }>(
+        `SELECT workspace_id, COUNT(*)::integer AS n ${live} GROUP BY workspace_id`, [queue, now]);
       return Object.fromEntries(found.rows.map((row) => [row.workspace_id, row.n]));
     },
     async take(on, id, owner, now, leaseUntil, queue) {
@@ -168,6 +186,18 @@ export function postgresTasks(database: PostgresDatabase): TaskRepository {
       return { held: false, cancelRequested: Boolean(row?.cancel_requested) };
     },
     finish: async (on, id, owner, end) => (await finish(on, id, owner, end, false)).rowCount === 1,
+    async completeMany(on, queue, entries, at) {
+      if (!entries.length) return [];
+      // A takeover can put both the expired owner and its successor in one page.
+      const result = await on.query<TaskRow & { ordinal: string }>(`UPDATE tasks t SET state='done', output=v.output, error=NULL, ended_at=$2,
+          lease_owner=NULL, lease_until=NULL, waiting_for=NULL
+        FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS v(id,owner,output,ordinal)
+        WHERE t.queue=$1 AND t.id=v.id AND t.state='running' AND t.lease_owner=v.owner RETURNING t.*,v.ordinal`,
+        [queue, at, entries.map(e => e.id), entries.map(e => e.owner), entries.map(e => json(e.output))]);
+      const completed = entries.map((): TaskRecord | undefined => undefined);
+      for (const row of result.rows) completed[Number(row.ordinal) - 1] = taskRow(row);
+      return completed;
+    },
     async finishAndGet(on, id, owner, end, queue) {
       const [row] = (await finish(on, id, owner, end, true, queue)).rows;
       return row && taskRow(row);
@@ -200,7 +230,7 @@ export function postgresTasks(database: PostgresDatabase): TaskRepository {
     partOf(method, args) {
       switch (method) {
         case "add": case "admission": return (args[0] as TaskRecord).queue;
-        case "running": case "due": case "waiting": case "addDeliveries": return args[0] as string;
+        case "running": case "due": case "waiting": case "addDeliveries": case "retryFailedKeys": case "completeMany": return args[0] as string;
         case "take": return args[4] as string | undefined;
         case "takeMany": case "finishAndGet": return args[3] as string | undefined;
         default: return undefined;
@@ -269,6 +299,15 @@ export function outboxInsert(entries: FreshEvents, values: unknown[], conditions
 
 export function postgresOutbox(database: PostgresDatabase): OutboxRepository {
   const envelopes = async (on: Queryable, text: string, values: unknown[]) => (await on.query<{ envelope: string }>(text, values)).rows.map(envelopeOf);
+  const delivered = credentialReads<string>(database.primary, async (on, _partition, ids) => {
+    if (ids.length === 1) await lockResource(on, "outbox", ids[0]);
+    else {
+      const keys = [...new Set(ids.map(keyOf))].sort((a, b) => a - b);
+      await on.query("SELECT pg_advisory_xact_lock($1, key) FROM unnest($2::integer[]) AS locks(key)", [eventLocks, keys]);
+    }
+    const events = await on.query<{ id: string; envelope: string }>("SELECT id, envelope FROM outbox WHERE id=ANY($1::text[])", [ids]);
+    return new Map(events.rows.map(row => [row.id, row.envelope]));
+  });
   const repository = repositoryOf<BatchOutbox>(database, {
     async add(on, event: EventEnvelope, at) {
       // The event's own lock, kept to the end of the transaction it is published in: a reader that asks for it by its
@@ -315,8 +354,8 @@ export function postgresOutbox(database: PostgresDatabase): OutboxRepository {
       return found;
     },
     async get(on, id) {
-      await lockResource(on, "outbox", id);
-      return (await envelopes(on, "SELECT envelope FROM outbox WHERE id = $1", [id]))[0];
+      const envelope = await delivered(on, "outbox", id);
+      return envelope === undefined ? undefined : envelopeOf({ envelope });
     },
     async position(on, workspace, id) { return (await on.query<{ position: string }>("SELECT seq::text AS position FROM outbox WHERE workspace_id = $1 AND id = $2", [workspace, id])).rows[0]?.position; },
     async purge(on, before) { await on.query("DELETE FROM outbox WHERE dispatched_at IS NOT NULL AND dispatched_at < $1", [before]); },
