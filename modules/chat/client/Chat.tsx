@@ -3,7 +3,7 @@ import { chatPlace, chatRoute, DEFAULT_QUICK_REACTIONS, normalizeQuickReactions,
 import { snippet } from "@open-workspace/chat-contracts/text";
 import { CHAT_MESSAGE_PRESENTATION } from "@open-workspace/core/interface";
 import { PageSurface } from "@open-workspace/client-core/frames/PageSurface";
-import { currentPack, registerPresentationOption, usePresentation } from "@open-workspace/client-core/interface";
+import { useSidebarHeaderAction, registerPresentationOption, usePresentation } from "@open-workspace/client-core/interface";
 import { AgentAvatar } from "@open-workspace/client-core/AgentAvatar";
 import { appById, appName, turnedOff, type AppIdentity, type AppPageProps } from "@open-workspace/client-core/apps";
 import { CapabilityRefusal } from "@open-workspace/client-core/capabilities";
@@ -47,6 +47,7 @@ type Status = { configured: boolean; ready: boolean; reason?: string; notificati
 
 export default function Chat({ app, route, files }: AppPageProps) {
   const t = useT();
+  const headerAction = useSidebarHeaderAction();
   const locale = useLocale();
   const messagePresentation = usePresentation(CHAT_MESSAGE_PRESENTATION, "bubble");
   const who = useSession();
@@ -509,7 +510,6 @@ export default function Chat({ app, route, files }: AppPageProps) {
       active={place.view === "conversation" && current === view.id ? place.thread : undefined}>{row}</ThreadBranch>;
   };
 
-  const headerAction = currentPack()?.capabilities?.sidebarActionStyle === "header";
   const newChatMenuItems = (
     <>
       <button type="button" onClick={() => setDialog("conversation")}>{t("chat.startConversation")}</button>
