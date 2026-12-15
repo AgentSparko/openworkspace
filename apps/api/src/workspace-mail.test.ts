@@ -122,6 +122,68 @@ async function recipientReservations({ call, ok, verify, set, hedy }: Pick<Await
 }
 
 for (const database of ["sqlite", "postgres"] as const) {
+test(database + ": appointment answers stay private and only active reservations send due reminder emails", async t => {
+  const realNow = Date.now;
+  let offset = 0;
+  t.mock.method(Date, "now", () => realNow() + offset);
+  const { call, ok, verify, set, hedy, database: store } = await workspace(t, database, ["calendar", "todos"]);
+  await verify("acme.test", 1000);
+  for (const [key, value] of Object.entries({ "outbound.route": "smtp", "outbound.smtp.host": "127.0.0.1",
+    "outbound.smtp.port": relay.port, "outbound.smtp.security": "none" })) await set(key, value);
+  const calendar = "primary:hedy", date = new Date(Date.now() + 4 * 86_400_000).toISOString().slice(0, 10);
+  const settings = { title: "Interview", conferencing: "none", timeZone: "UTC", durationMinutes: 30, minimumLeadMinutes: 0, advanceDays: 14,
+    bufferMinutes: 0, windows: [], adjustments: [{ date, periods: [{ startMinute: 540, endMinute: 600 }, { startMinute: 660, endMinute: 690 }] }],
+    questions: [{ id: "topic", type: "text", required: true, label: "What topic?" }],
+    descriptionLines: [{ runs: [{ text: "Guide", href: "https://example.test/guide" }] }], reminderMinutes: [1440, 10, 0] };
+  const { id } = await ok<{ id: string }>("calendar.appointment.create", { calendar, settings }, hedy);
+  const { publicId, version } = await ok<{ publicId: string; version: number }>("calendar.appointment.publish", { calendar, id, expectedVersion: 1 }, hedy);
+  const path = `/workspace-api/bookings/${publicId}`;
+  const submit = async (body: object) => {
+    const { body: challenge } = await call("POST", path + "/challenge", {});
+    const [, a, b] = /What is (\d+) \+ (\d+)\?/.exec(String(challenge.prompt))!;
+    return call("POST", path, { ...body, challenge: { nonce: challenge.nonce, token: challenge.token, answer: String(+a + +b) } });
+  };
+  const start = `${date}T09:00:00Z`, email = "interview@example.test";
+  const input = { requestId: randomUUID(), expectedVersion: version, start, name: "Visitor", email };
+  const answers = [{ id: "topic", value: "Private draft" }];
+  for (const invalid of [[], [{ id: "other", value: "x" }], [{ id: "topic", value: "  " }], [...answers, ...answers]]) {
+    assert.equal((await submit({ ...input, answers: invalid })).status, 400);
+  }
+  const first = await submit({ ...input, answers });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual((await submit({ ...input, answers })).body, first.body);
+  assert.equal((await submit({ ...input, answers: [{ id: "topic", value: "Different" }] })).status, 409);
+  const page = (await call("GET", path + `?date=${date}&timeZone=UTC`)).body;
+  assert.deepEqual(page.questions, settings.questions);
+  assert.doesNotMatch(JSON.stringify([first.body, page]), /Private draft|reminderMinutes|adjustments/);
+  const other = "cancelled@example.test";
+  assert.equal((await submit({ ...input, answers, requestId: randomUUID(), start: `${date}T09:30:00Z`, email: other })).status, 200);
+  const delayed = "delayed@example.test";
+  const lateStart = `${date}T11:00:00Z`;
+  assert.equal((await submit({ ...input, answers, requestId: randomUUID(), start: lateStart, email: delayed })).status, 200);
+  const mail = await until(() => received.find(m => m.to === other), Boolean);
+  const text = mailText(mail!.data);
+  assert.match(text, /Guide \(https:\/\/example.test\/guide\)/);
+  const token = /#\/bookings\/manage\/([\w-]{43})/.exec(text)![1];
+  assert.equal((await call("POST", "/workspace-api/bookings/manage/cancel", { token })).status, 200);
+  const reminders = () => received.filter(m => mailText(m.data).includes("Appointment reminder"));
+  const jobs = async () => (await store.work.tasks.list({ workspace: "default", limit: 100 })).filter(task => task.kind === "calendar.booking.remind");
+  const pending = await jobs();
+  assert.equal(pending.length, 9);
+  assert.doesNotMatch(JSON.stringify(pending.map(task => task.input)), /example.test|Private draft/);
+  assert.equal(Math.min(...pending.map(task => task.runAfter)), Date.parse(start) - 86_400_000);
+  for (const [minutes, count] of [[1440, 1], [10, 2], [0, 3]]) {
+    offset = Date.parse(start) - minutes * 60_000 - realNow();
+    await until(reminders, rows => rows.filter(m => m.to === email).length >= count);
+    assert.equal(reminders().filter(m => m.to === email).length, count);
+  }
+  // The worker missed the ten-minute and at-start deadlines for the later appointment.
+  await until(reminders, rows => rows.some(m => m.to === delayed));
+  offset = Date.parse(lateStart) + 5 * 60_000 - realNow();
+  await until(jobs, rows => rows.every(row => row.state === "done"));
+  assert.deepEqual(reminders().map(m => m.to).sort(), [delayed, email, email, email]);
+});
+
 test(database + ": racing anonymous booking pages commit one real meeting, private event and SMTP confirmation per slot", async t => {
   let refuseQueue = false, holdRoute = false;
   let reached!: () => void, release!: () => void;
