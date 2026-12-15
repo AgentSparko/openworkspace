@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTimeService } from "@open-workspace/intl/time";
 import {
-  anchoredPopoverPosition, daysOf, editableRepeat, layOut, monthDays, movedTimedRange,
+  anchoredPopoverPosition, busyWallTimes, daysOf, editableRepeat, layOut, monthDays, movedTimedRange,
   normalizedDateRange, normalizedMinuteRange, onDate, placeOf, repeatChoices, routeOf, snapMinutes, step,
   type Placed,
 } from "./layout.ts";
@@ -11,6 +11,17 @@ const time = createTimeService();
 const inNewYork = (at: string) => time.toLocal(at, "America/New_York");
 const inTokyo = (at: string) => time.toLocal(at, "Asia/Tokyo");
 const timed = (id: string, start: string, end: string): Placed => ({ id, start, end, time: { kind: "instant", start, end } });
+
+test("the schedule preview covers the repeated hour and leaves skipped wall times empty", () => {
+  const visible = (start: string, end: string) => busyWallTimes(time, "America/New_York", start, end);
+  assert.deepEqual(visible("2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"), [
+    { start: Date.UTC(2026, 10, 1, 1), end: Date.UTC(2026, 10, 1, 2) },
+  ]);
+  assert.deepEqual(visible("2026-03-08T06:30:00Z", "2026-03-08T07:30:00Z"), [
+    { start: Date.UTC(2026, 2, 8, 1, 30), end: Date.UTC(2026, 2, 8, 2) },
+    { start: Date.UTC(2026, 2, 8, 3), end: Date.UTC(2026, 2, 8, 3, 30) },
+  ]);
+});
 
 test("an address names a view and a date; anything else is the week of today", () => {
   assert.deepEqual(placeOf("/calendar/month/2026-11-20", "2026-01-01"), { view: "month", date: "2026-11-20" });
@@ -61,6 +72,20 @@ test("drag-to-select helpers snap 15-minute slots, normalize ranges, move events
     anchoredPopoverPosition({ left: 1000, top: 600, right: 1120, bottom: 700, width: 120, height: 100 }, 448, 480, { width: 1440, height: 900 }),
     { left: 540, top: 404 },
   );
+});
+
+test("event details center over the calendar when neither side fits and stay inside the viewport", () => {
+  const day = { left: 334, top: 364, right: 2458, bottom: 398, width: 2124, height: 34 };
+  const desktop = { width: 2560, height: 1197, panel: { left: 256, right: 2488 } };
+  assert.deepEqual(anchoredPopoverPosition(day, 496, 367, desktop), { left: 1124, top: 364 });
+  const late = { left: 312, top: 730, right: 1416, bottom: 774, width: 1104, height: 44 };
+  const compact = { width: 1440, height: 900, panel: { left: 256, right: 1424 } };
+  assert.deepEqual(anchoredPopoverPosition(late, 496, 316, compact), { left: 592, top: 568 });
+  assert.deepEqual(anchoredPopoverPosition(late, 496, 432, compact), { left: 592, top: 452 });
+  const narrow = { ...late, right: 460, width: 148 };
+  assert.deepEqual(anchoredPopoverPosition(narrow, 496, 316, compact), { left: 472, top: 568 });
+  assert.deepEqual(anchoredPopoverPosition({ ...day, top: -40 }, 496, 367, { ...desktop, panel: { left: 0, right: 400 } }),
+    { left: 16, top: 16 });
 });
 
 test("an all-day event keeps its dates whatever the viewer's zone, and a timed one sits on that zone's wall clock", () => {

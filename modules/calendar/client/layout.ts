@@ -1,6 +1,6 @@
 import type { Instant, LocalDateTime, PlainDate, TimeZoneId, WeekDay } from "@open-workspace/core/localization";
 import { formatRecurrence, parseRecurrence, type EventTime } from "@open-workspace/intl/recurrence";
-import { addDays, dateOf, daysInMonth, epochMilliseconds, isPlainDate, localMilliseconds, parsePlainDate, plainDate, weekDayOf } from "@open-workspace/intl/time";
+import { addDays, dateOf, daysInMonth, epochMilliseconds, instant, isPlainDate, localMilliseconds, parsePlainDate, plainDate, weekDayOf, type ITimeService } from "@open-workspace/intl/time";
 
 /*
  * Where things go in the grid, worked out apart from drawing them so that it can be tested without a browser. Days are
@@ -94,6 +94,26 @@ const DAY_MINUTES = 24 * 60;
 /** The shortest block drawn, so that a short event can still be read and pressed. */
 export const SHORTEST = 15;
 
+/** Map a busy interval in the visible week to its wall-clock spans. Across a fall-back,
+ * equal local endpoints can still enclose an hour of busy time. */
+export function busyWallTimes(time: ITimeService, zone: TimeZoneId, start: Instant, end: Instant) {
+  const from = epochMilliseconds(start), to = epochMilliseconds(end);
+  if (from >= to) return [];
+  const offset = (ms: number) => time.offsetSeconds(zone, instant(ms)) * 1000;
+  const before = offset(from), after = offset(to - 1);
+  if (before === after) return [{ start: from + before, end: to + before }];
+  let low = from, high = to - 1;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (offset(mid) === before) low = mid;
+    else high = mid;
+  }
+  const spans = [{ start: from + before, end: high + before }, { start: high + after, end: to + after }]
+    .sort((a, b) => a.start - b.start);
+  if (spans[0].end < spans[1].start) return spans;
+  return [{ start: spans[0].start, end: Math.max(spans[0].end, spans[1].end) }];
+}
+
 /** Snaps a vertical pixel offset inside a 24-hour time column to 15-minute (or stepMinutes) increments. */
 export function snapMinutes(offsetY: number, hourHeight: number, stepMinutes = 15): number {
   const raw = (offsetY / hourHeight) * 60;
@@ -154,7 +174,7 @@ export function anchoredPopoverPosition(
   anchor: AnchorRect,
   popoverWidth: number,
   popoverHeight: number,
-  viewport: { width: number; height: number },
+  viewport: { width: number; height: number; panel?: Pick<AnchorRect, "left" | "right"> },
   gap = 12,
   margin = 16,
 ): { left: number; top: number } {
@@ -165,6 +185,10 @@ export function anchoredPopoverPosition(
     left = anchor.right + gap;
   } else if (spaceLeft >= popoverWidth) {
     left = anchor.left - gap - popoverWidth;
+  } else if (viewport.panel) {
+    // A day-wide event leaves no side free. Center its details on the calendar, excluding the drawers.
+    const center = (viewport.panel.left + viewport.panel.right) / 2;
+    left = Math.max(margin, Math.min(center - popoverWidth / 2, viewport.width - margin - popoverWidth));
   } else if (spaceRight >= spaceLeft) {
     left = Math.max(margin, viewport.width - margin - popoverWidth);
   } else {
