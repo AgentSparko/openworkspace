@@ -46,12 +46,11 @@ test("BRG-012: a person writes to themselves, finds it first in the list, replie
   const heading = ada.getByRole("heading", { name: "Ada Lovelace (you)", exact: true });
   await expect(heading).toBeVisible();
   await expect(ada.locator(".ch-conversation-head")).toContainText("Only you can see this conversation");
-  const options = ada.locator(".ch-conversation-head").getByRole("button", { name: "More options" });
+  const members = ada.locator(".ch-conversation-head").getByRole("button", { name: "View members" });
   await expect(ada.getByRole("button", { name: "Add people" })).toHaveCount(0);
-  await options.click();
-  await ada.locator(".ch-conversation-menu").getByText("People", { exact: true }).click();
+  await members.click();
   await expect(ada.getByRole("button", { name: "Add people" })).toBeDisabled();
-  await ada.keyboard.press("Escape");
+  await members.click();
   // The address holds the id as a path segment, encoded: one's own conversation's id has a colon.
   const own = decodeURIComponent(/#\/chat\/c\/([^/?]+)/.exec(ada.url())![1]);
 
@@ -104,7 +103,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     const search = ada.getByRole("searchbox", { name: "Search in chat" });
     const list = ada.getByRole("listbox", { name: "Find a person or conversation" });
     const person = list.getByRole("option").filter({ hasText: "Grace Hopper" });
-    if (viewport.width < 900) await ada.getByRole("button", { name: "Main menu" }).click();
+    if (viewport.width < 900) await expect(ada.getByRole("button", { name: "Main menu" })).toHaveAttribute("aria-expanded", "false");
     await search.click();
     await search.fill("Grace Hopper");
     await expect(person).toContainText("grace@example.com");
@@ -132,6 +131,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(ada.getByRole("heading", { name: "Grace Hopper", exact: true })).toBeVisible();
     await search.fill("Grace Hopper");
     await expect(person).toBeVisible();
+    // Split Home keeps search global. A full-screen conversation starts with its own scope.
+    const clearScope = ada.getByRole("button", { name: "Search all conversations" });
+    if (viewport.width < 900) await clearScope.click();
+    else await expect(clearScope).toHaveCount(0);
     await search.press("Enter");
     await expect(ada).toHaveURL(/#\/chat\/search\?q=Grace\+Hopper/);
     await expect(ada.locator(".ch-search-form")).toBeVisible();
