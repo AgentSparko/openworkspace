@@ -25,7 +25,7 @@ import { deviceTimeZone, displayFormats } from "@open-workspace/client-core/loca
 import { displayDate, displayDateFormatter, type WorkspaceFile } from "@open-workspace/client-core/model";
 import { errorText, Popover } from "@open-workspace/client-core/shell";
 import {
-  ArrowLeft, Bell, BellOff, ChevronRight, Clock3, EllipsisVertical, FolderOpen, LayoutGrid, MessageSquare, Phone, Pin, Search, Settings, Star, Users, X,
+  ArrowLeft, Bell, BellOff, ChevronRight, Clock3, EllipsisVertical, FolderOpen, LayoutGrid, Maximize, MessageSquare, Phone, Pin, Search, Settings, Star, Users, X,
 } from "@open-workspace/client-core/ui/icons";
 import type { Availability } from "@open-workspace/core/capability";
 import type { EventEnvelope } from "@open-workspace/core/event";
@@ -40,6 +40,7 @@ import { Composer } from "./Composer";
 import { ConversationSummaryPanel } from "./ConversationSummary";
 import { dayBreaks, dayIn } from "./days";
 import { AddPeopleDialog, ConfirmDialog, ConversationCoverDialog, Dialog, EphemeralTimerDialog, formatEphemeralDuration, MakeSpaceDialog, MembersDialog, NotificationsDialog, SpaceSettingsDialog } from "./Dialogs";
+import { conversationHref } from "./home-pane";
 import { FollowedStar } from "./ThreadNavigation";
 import { ConversationAvatar } from "./GroupAvatar";
 import { ConversationRules } from "./ForwardRules";
@@ -205,8 +206,8 @@ interface RecalledDraft extends RecalledText {
   expiresAt: number;
 }
 
-export function Conversation({ storage, initialView, summaryAvail, id, thread, message, ask, me, catalog, translation, pauseDurations, ephemeralPolicy, onStartEphemeral, quickReactions, onQuickReactionUsed, onQuickReactionUnavailable, hasMailbox, hasTasks, onLeft, onChanged, onBrowseThreads }: {
-  initialView?: ConversationView; summaryAvail?: Availability;
+export function Conversation({ inHome, storage, initialView, summaryAvail, id, thread, message, ask, me, catalog, translation, pauseDurations, ephemeralPolicy, onStartEphemeral, quickReactions, onQuickReactionUsed, onQuickReactionUnavailable, hasMailbox, hasTasks, onLeft, onChanged, onBrowseThreads }: {
+  inHome: boolean; initialView?: ConversationView; summaryAvail?: Availability;
   storage: ChatStorage; id: string; thread?: string; message?: string; ask?: string; me: string; catalog: WorkspaceFile[]; translation?: TranslationOffer;
   pauseDurations?: readonly number[]; ephemeralPolicy?: EphemeralPolicy; onStartEphemeral?(person: ChatPerson): void;
   quickReactions?: readonly string[]; onQuickReactionUsed?(emoji: string): void; onQuickReactionUnavailable?(emoji: string): void; hasMailbox?: boolean; hasTasks?: boolean;
@@ -302,7 +303,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
   const [dialog, setDialog] = useState<"notifications" | "apps" | "members" | "add" | "settings" | "cover" | "forwardRules" | "leave" | "delete" | "clear" | "space" | "agent" | "arrangeMeeting" | "createPoll" | "createSurvey" | "standup" | "ephemeralTimers" | "endEphemeral">();
   const [side, setSide] = useState<"threads" | "files" | "tasks" | "pins" | "summary">();
   const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
-  const askRoute = (address?: string) => { location.hash = "#" + chatRoute({ conversation: id, thread, message, ask: address }); };
+  const askRoute = (address?: string) => { location.hash = conversationHref({ conversation: id, thread, message, ask: address }, inHome); };
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
@@ -327,6 +328,8 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
     finally { setCalling(false); }
   }
   const [openThread, setOpenThread] = useState<string>();
+  // A tool or thread covers the timeline in Home even though its rows still have layout boxes.
+  const mainCovered = inHome && Boolean(side || openThread);
   const [replyTarget, setReplyTarget] = useState<string>();
   const [root, setRoot] = useState<ChatMessage>();
   const [replies, setReplies] = useState<ChatMessage[]>([]);
@@ -382,6 +385,8 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
   const displayInFlight = useRef(false);
   const activeThread = useRef(openThread);
   activeThread.current = openThread;
+  const covered = useRef(mainCovered);
+  covered.current = mainCovered;
 
   async function mainPage(input: Parameters<typeof chatApi.messages>[0], signal?: AbortSignal, previous?: Page) {
     // A reply can arrive after the server read a page but before React has displayed its root.
@@ -414,7 +419,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
         if (stay) requestAnimationFrame(() => { if (element.isConnected) element.scrollTop = element.scrollHeight; });
       },
       mark: (last) => chatApi.read(id, which, last),
-      canRead: () => document.visibilityState === "visible" && document.hasFocus() && activeThread.current === which,
+      canRead: () => document.visibilityState === "visible" && document.hasFocus() && activeThread.current === which && (which !== undefined || !covered.current),
       retry: retryable,
       failed: refuse,
     });
@@ -916,7 +921,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
   });
 
   useEffect(() => {
-    if (loading || unavailable) return;
+    if (loading || unavailable || (mainCovered && !openThread)) return;
     const element = openThread ? threadScroller.current : scroller.current;
     if (!element) return;
     const markVisible = () => {
@@ -939,7 +944,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
       window.removeEventListener("focus", markVisible);
       document.removeEventListener("visibilitychange", markVisible);
     };
-  }, [id, loading, unavailable, openThread, messages, replies]);
+  }, [id, loading, unavailable, openThread, mainCovered, messages, replies]);
 
   // Batched first-display confirmation for visible incoming ephemeral messages in a focused timeline (CHAT-159).
   useEffect(() => {
@@ -1052,7 +1057,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
   const directPeer = view?.kind === "direct" ? (view.people.find((person) => person.id !== me) ?? view.people[0]) : undefined;
   const peerDeparted = Boolean(view?.kind === "direct" && (view.peerDeparted || view.peerState === "departed" || view.peerState === "erased" || directPeer?.state === "departed" || directPeer?.state === "erased"));
   const peerErased = Boolean(view?.kind === "direct" && (view.peerState === "erased" || directPeer?.state === "erased"));
-  const threadLink = (root: ChatMessage) => `#${chatRoute({ conversation: id, thread: root.id })}`;
+  const threadLink = (root: ChatMessage) => conversationHref({ conversation: id, thread: root.id }, inHome);
   const actions = (inThread: boolean): MessageActions => {
     if (view?.kind === "ephemeral") {
       return {
@@ -1243,7 +1248,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
   }
   const notificationStatus = notificationsOff ? t("chat.notificationsOff")
     : resumeTime ? t("chat.notificationsPaused", { time: resumeTime }) : undefined;
-  return <VisibleReceipts conversation={view}><section className={`ch-panel ch-conversation ${openThread ? "with-thread" : ""}`} aria-label={name}>
+  return <VisibleReceipts conversation={view}><section className={`ch-panel ch-conversation ${openThread && !inHome ? "with-thread" : ""}`} aria-label={name}>
     <header className="ch-conversation-head" data-kind={view.kind}>
       <a className="ch-icon-button ch-back" href="#/chat" aria-label={t("chat.backHome")} title={t("chat.backHome")}><ArrowLeft size={20}/></a>
       <span className="ch-conversation-avatar">
@@ -1344,11 +1349,15 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
             {view.may.leave.allowed && <button type="button" onClick={() => setDialog("leave")}>{t(view.kind === "group" ? "chat.leaveGroup" : "chat.leave")}</button>}
           </ConversationMenuGroup>
         </Popover>
+        {inHome && <>
+          <a className="ch-icon-button ch-expand" href={conversationHref({ conversation: id, thread, message, ask })} aria-label={t("chat.expandConversation")} title={t("chat.expandConversation")}><Maximize size={20}/></a>
+          <a className="ch-icon-button ch-close" href="#/chat" aria-label={t("chat.closeConversation")} title={t("chat.closeConversation")}><X size={20}/></a>
+        </>}
       </div>
     </header>
     <div className="ch-attention" ref={attentionCardHost}/>
     <div className="ch-conversation-body">
-      <div className="ch-main">
+      <div className="ch-main" inert={mainCovered}>
         {view.kind === "ephemeral" && view.ephemeral && (
           <div className="ch-banner ch-ephemeral-banner" data-testid="chat-ephemeral-banner" role="status">
             <Clock3 size={18}/>
@@ -1402,7 +1411,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
           ? <div className="ch-readonly-banner" role="status" data-testid="chat-departed-readonly-banner">
               {peerErased ? t("chat.readonly.erased") : t("chat.readonly.departed", { name })}
             </div>
-          : <Composer appPicker={appPicker} activeSurface={!loading && view.id === id && !unavailable && thread === openThread && !openThread} workspace={storage.workspace} drafts={storage.drafts} voiceMode={voiceMode} onVoiceMode={chooseVoiceMode} key={`${id}/main`} conversation={view} me={me} people={memberList} editing={editing} quotePick={quotePick?.message.conversation === id && !quotePick.thread ? quotePick : undefined}
+          : <Composer appPicker={appPicker} activeSurface={!mainCovered && !loading && view.id === id && !unavailable && thread === openThread && !openThread} workspace={storage.workspace} drafts={storage.drafts} voiceMode={voiceMode} onVoiceMode={chooseVoiceMode} key={`${id}/main`} conversation={view} me={me} people={memberList} editing={editing} quotePick={quotePick?.message.conversation === id && !quotePick.thread ? quotePick : undefined}
               reedit={reeditPick && reeditPick.thread === null ? { key: reeditPick.key, draft: reeditPick.draft } : undefined}
               onReeditApplied={() => setReeditPick((current) => current?.thread === null ? undefined : current)}
               onSend={(draft) => send(draft)} onVoice={(clip) => sendVoice(clip)} onEdit={edit} onCancelEdit={() => setEditing(undefined)} onNotice={showToast}
@@ -1410,7 +1419,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
       </div>
       {openThread && <aside className="ch-thread" data-kind={view.kind} aria-label={t("chat.thread")}>
         <header>
-          <a className="ch-icon-button" href={`#${chatRoute({ conversation: id })}`} aria-label={t("chat.closeThread")} title={t("chat.closeThread")}><ArrowLeft size={20} className="narrow"/><X size={20} className="wide"/></a>
+          <a className="ch-icon-button" href={conversationHref({ conversation: id }, inHome)} aria-label={t("chat.closeThread")} title={t("chat.closeThread")}><ArrowLeft size={20} className="narrow"/><X size={20} className="wide"/></a>
           <div><h2>{t("chat.thread")}</h2><span>{name}</span></div>
           {/* A thread is resolved by whoever started it or a manager (AGH-242); resolved, it says so. */}
           {view.kind === "space" && view.agent?.meetings && !view.encrypted && view.may.post.allowed &&
@@ -1449,7 +1458,7 @@ export function Conversation({ storage, initialView, summaryAvail, id, thread, m
       </aside>}
       {side === "tasks" && !openThread && <SpaceTasksPanel conversation={view} me={me} onClose={() => setSide(undefined)}/>}
       {side === "summary" && !openThread && <ConversationSummaryPanel conversationId={view.id} onClose={() => setSide(undefined)}/>}
-      {side && side !== "tasks" && side !== "summary" && !openThread && <SidePanel kind={side} conversation={view} me={me} onBrowse={() => onBrowseThreads(id)} onClose={() => setSide(undefined)}/>}
+      {side && side !== "tasks" && side !== "summary" && !openThread && <SidePanel inHome={inHome} kind={side} conversation={view} me={me} onBrowse={() => onBrowseThreads(id)} onClose={() => setSide(undefined)}/>}
     </div>
     {forwarding?.conversation === id && <ForwardDialog key={forwarding.id} message={forwarding} onClose={() => setForwarding(undefined)}/>}
     {proposing?.conversation === id && (
@@ -1545,7 +1554,7 @@ const replyEvents = ["message.created", "message.edited", "message.removed", "me
 
 const pinEvents = ["message.pinned", "message.unpinned", "message.removed"].map(type => "chat." + type);
 
-function SidePanel({ kind, conversation, me, onClose, onBrowse }: { onBrowse(): void; kind: "threads" | "files" | "pins"; conversation: ConversationView; me: string; onClose(): void }) {
+function SidePanel({ kind, conversation, me, onClose, onBrowse, inHome }: { inHome: boolean; onBrowse(): void; kind: "threads" | "files" | "pins"; conversation: ConversationView; me: string; onClose(): void }) {
   const t = useT();
   const locale = useLocale();
   const [filter, setFilter] = useState<"all" | "following" | "mentions" | "awaitingReply">("all");
@@ -1579,7 +1588,7 @@ function SidePanel({ kind, conversation, me, onClose, onBrowse }: { onBrowse(): 
     </div>}
     <ul>
       {kind === "threads" && threads?.map((root) => <li key={root.id}>
-        <a href={`#${chatRoute({ conversation: conversation.id, thread: root.id })}`}>
+        <a href={conversationHref({ conversation: conversation.id, thread: root.id }, inHome)}>
           <Avatar person={root.sender} size={24}/><span><strong>{root.replies?.following && <FollowedStar/>}<AuthorName author={root.sender}/></strong><small>{root.removed ? removedNoticeText(root, me, t) : root.text.slice(0, 120)}</small>
             <small>{t("chat.replies", { count: root.replies?.replies ?? 0 })}{root.replies?.unread ? ` · ${t("chat.unreadCount", { count: root.replies.unread })}` : ""}{root.replies?.resolved && ` · ${t("chat.thread.resolved")}`}</small></span>
         </a>
@@ -1589,7 +1598,7 @@ function SidePanel({ kind, conversation, me, onClose, onBrowse }: { onBrowse(): 
         <small>{people.get(entry.sender.id)?.name ?? entry.sender.name} · {displayDate(entry.sentAt, locale, { month: "short", day: "numeric" })}</small>
       </li>)}
       {kind === "pins" && pins?.map((pin) => <li key={pin.message} className="ch-pin-row">
-        <a href={`#${chatRoute({ conversation: conversation.id, ...(pin.thread ? { thread: pin.thread } : {}), message: pin.message })}`}>
+        <a href={conversationHref({ conversation: conversation.id, thread: pin.thread ?? undefined, message: pin.message }, inHome)} onClick={inHome ? onClose : undefined}>
           <Avatar person={pin.sender} size={24}/>
           <span>
             <strong><AuthorName author={pin.sender}/></strong>
