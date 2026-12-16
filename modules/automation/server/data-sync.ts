@@ -4,7 +4,7 @@ import {
   DEFAULT_MAX_CONCURRENT_QUERIES, DEFAULT_ROW_LIMIT, DEFAULT_RUN_DETAILS_RETENTION_DAYS, MAX_ROW_LIMIT, MAX_RUN_SAMPLE_ROWS,
   PERSONAL_CONNECTIONS_DEPARTMENTS, PERSONAL_CONNECTIONS_GROUPS, PERSONAL_CONNECTIONS_OUTBOUND_WRITE, PERSONAL_CONNECTIONS_POLICY,
   RUN_DETAILS_RETENTION_DAYS,
-  allowedRunWindowSchema, callerBindingTargets, dataConnectionAccessModes, dataConnectionConfigSchema, dataConnectionKinds,
+  allowedRunWindowSchema, callerBindingTargets, dataConnectionAccessModes, dataConnectionConfigSchema, dataConnectionKinds, isSqlService,
   dataConnectionLayers, dataConnectionViewSchema, dataNodeAccessModes, dataNodeAdminViewSchema, dataNodeGrantSubjectKinds,
   dataNodeGrantViewSchema, dataNodeKinds, dataNodeParameterFieldSchema, dataNodeSpecSchema, dataSyncColumnSchema, dataSyncEvents,
   dataSyncStepSummarySchema, fileSyncFreshnessSchema, schemaDriftDiffSchema, usableDataNodeSchema,
@@ -40,8 +40,9 @@ import type { ServiceAccounts } from "@open-workspace/server-core/service-accoun
 import { checkAddress, type AddressRules } from "@open-workspace/server-core/subscriptions/webhooks";
 import {
   assertWithinRunWindow, checkPostgresHost, ConnectionConcurrencyLimiter, detectSchemaDrift, executeDatabaseQuery,
-  executeHttpOperation, inferSchema, parsePostgresUrlSafe, testDataConnection, validateRunWindow, validateSqlQuery, validateSqlitePath,
+  executeHttpOperation, inferSchema, parsePostgresUrlSafe, probeSucceeded, sqlProbe, testDataConnection, validateRunWindow, validateSqlQuery, validateSqlitePath,
 } from "./data-sync-exec.ts";
+import { sqlEndpoint } from "./sql-services.ts";
 import type { OutsideTransport } from "./outside.ts";
 import type {
   AutomationRepository, StoredDataConnection, StoredDataNode, StoredDataNodeGrant, StoredDataNodeVersion,
@@ -442,6 +443,18 @@ export function startDataSync(options: DataSyncOptions) {
     }
   }
 
+  async function requirePersonalAccess(context: ExecutionContext, connection: StoredDataConnection) {
+    if (connection.ownerUserId !== context.actor.id) {
+      throw new WorkspaceError("forbidden", "Personal data connections belong strictly to their owner.");
+    }
+    await assertPersonalOwnerActive(context.workspace, connection.ownerUserId);
+    const policy = await checkPersonalPolicy(context);
+    if (!policy.allowed) {
+      throw new WorkspaceError("forbidden", policy.reason ?? "Your organization does not allow personal data connections.");
+    }
+    return policy;
+  }
+
   /** Resolves server-side caller identity and department attributes for caller-bound node parameters. Fail-closed when missing! */
   async function resolveCallerContextValues(context: ExecutionContext): Promise<Record<CallerBindingTarget, string | undefined>> {
     const [people, chain, depts] = await Promise.all([
@@ -668,6 +681,7 @@ export function startDataSync(options: DataSyncOptions) {
       ...(version.sensitivityLabelId ? { sensitivityLabelId: version.sensitivityLabelId } : {}),
       ...(labelName ? { sensitivityLabelName: labelName } : {}),
       allowAdhocSql,
+      ...(allowAdhocSql ? { adhocConnectionId: node.connectionId } : {}),
     };
   }
 
@@ -932,6 +946,7 @@ export function startDataSync(options: DataSyncOptions) {
       const release = limiter.acquire(context.workspace, connection.id, connection.name, connection.maxConcurrentQueries);
       try {
         const result = await executeDatabaseQuery({
+          transport: options.transport,
           connection,
           secret,
           spec: version.spec,
@@ -1012,21 +1027,7 @@ export function startDataSync(options: DataSyncOptions) {
     if (!connection || connection.layer !== "personal") {
       throw new WorkspaceError("not_found", "Personal data connection not found.");
     }
-    // Strictly owner-only: another member NEVER sees or uses this personal connection!
-    if (connection.ownerUserId !== context.actor.id) {
-      throw new WorkspaceError("forbidden", "Personal data connections belong strictly to their owner and cannot be used by anyone else.");
-    }
-    // Offboarding check: stops immediately when owner leaves or is suspended!
-    await assertPersonalOwnerActive(context.workspace, connection.ownerUserId);
-
-    // Organization / department policy check: stops immediately when personal connections are disallowed!
-    const personalPolicy = await checkPersonalPolicy(context);
-    if (!personalPolicy.allowed) {
-      throw new WorkspaceError(
-        "forbidden",
-        personalPolicy.reason ?? "Your organization or department policy does not allow personal data connections.",
-      );
-    }
+    const personalPolicy = await requirePersonalAccess(context, connection);
     if (input.mode === "write" && personalPolicy.outboundWritePolicy === "forbidden") {
       throw new WorkspaceError(
         "forbidden",
@@ -1050,7 +1051,7 @@ export function startDataSync(options: DataSyncOptions) {
 
     // Defense in depth: personal connections never open local host SQLite files!
     if (connection.kind === "sqlite") {
-      throw new WorkspaceError("forbidden", "Personal data connections support PostgreSQL or HTTP APIs, not local host SQLite files.");
+      throw new WorkspaceError("forbidden", "Personal data connections cannot use local SQLite files.");
     }
 
     if (input.mode === "write") {
@@ -1067,7 +1068,7 @@ export function startDataSync(options: DataSyncOptions) {
       );
     }
 
-    if (connection.kind === "postgres") {
+    if (connection.kind !== "http") {
       if (!input.queryTemplate?.trim()) {
         throw new WorkspaceError("invalid_input", "queryTemplate is required for a database personal connection.");
       }
@@ -1077,6 +1078,7 @@ export function startDataSync(options: DataSyncOptions) {
       const release = limiter.acquire(context.workspace, connection.id, connection.name, connection.maxConcurrentQueries);
       try {
         const result = await executeDatabaseQuery({
+          transport: options.transport,
           connection,
           secret,
           spec: { queryTemplate: input.queryTemplate },
@@ -1811,17 +1813,14 @@ export function startDataSync(options: DataSyncOptions) {
     const connection = await repository.dataConnection(context.workspace, input.connectionId);
     if (!connection) throw new WorkspaceError("not_found", `Data connection "${input.connectionId}" was not found.`);
     if (!connection.enabled) throw new WorkspaceError("not_enabled", `Data connection "${connection.name}" is disabled.`);
-    if (connection.kind !== "sqlite" && connection.kind !== "postgres") {
+    if (connection.kind === "http") {
       throw new WorkspaceError("invalid_input", `Data connection "${connection.name}" is not a database connection.`);
     }
     if (connection.layer === "personal") {
       if (connection.kind === "sqlite") {
-        throw new WorkspaceError("forbidden", "Personal data connections support PostgreSQL or HTTP APIs, not local host SQLite files.");
+        throw new WorkspaceError("forbidden", "Personal data connections cannot use local SQLite files.");
       }
-      if (connection.ownerUserId !== context.actor.id) {
-        throw new WorkspaceError("forbidden", "Personal data connections belong strictly to their owner.");
-      }
-      await assertPersonalOwnerActive(context.workspace, connection.ownerUserId);
+      await requirePersonalAccess(context, connection);
     } else {
       if (!connection.allowAdhocSql) {
         throw new WorkspaceError("forbidden", `Ad-hoc SQL is disabled on connection "${connection.name}" (off by default). Use a published node instead.`);
@@ -1832,7 +1831,7 @@ export function startDataSync(options: DataSyncOptions) {
         let grantedAdhoc = false;
         for (const node of nodes) {
           const matching = await matchingGrantsForCaller(context, node.id);
-          if (matching.some((g) => g.allowAdhocSql)) { grantedAdhoc = true; break; }
+          if (node.enabled && node.kind === "database_query" && matching.some((g) => g.allowAdhocSql)) { grantedAdhoc = true; break; }
         }
         if (!grantedAdhoc) {
           throw new WorkspaceError("forbidden", `You do not hold an explicit ad-hoc SQL grant for connection "${connection.name}".`);
@@ -1847,6 +1846,7 @@ export function startDataSync(options: DataSyncOptions) {
     const release = limiter.acquire(context.workspace, connection.id, connection.name, connection.maxConcurrentQueries);
     try {
       const executed = await executeDatabaseQuery({
+        transport: options.transport,
         connection,
         secret,
         spec: { queryTemplate: input.query },
@@ -1967,9 +1967,32 @@ export function startDataSync(options: DataSyncOptions) {
     const rawAddress = params.address.trim();
 
     if (layer === "personal" && kind === "sqlite") {
-      throw new WorkspaceError("forbidden", "Personal data connections support PostgreSQL or HTTP APIs, not local host SQLite files.");
+      throw new WorkspaceError("forbidden", "Personal data connections cannot use local SQLite files.");
     }
 
+    if (isSqlService(kind)) {
+      const endpoint = await sqlEndpoint(kind, rawAddress, rules);
+      if (accessMode !== "read_only") throw new WorkspaceError("invalid_input", "HTTPS SQL services support read-only queries.");
+      if (!effectiveSecret && kind !== "clickhouse") throw new WorkspaceError("invalid_input", "A service credential is required.");
+      if ((kind === "oracle" || kind === "clickhouse") && !config.user?.trim()) {
+        throw new WorkspaceError("invalid_input", "A database username is required.");
+      }
+      if ((kind === "databricks" || kind === "snowflake") && !config.warehouse?.trim()) {
+        throw new WorkspaceError("invalid_input", "A SQL warehouse is required.");
+      }
+      return { displayAddress: endpoint.href, config, secret: effectiveSecret };
+    }
+    if (kind === "mysql") {
+      const host = config.host?.trim() ?? "";
+      if (!host || !config.database?.trim() || !config.user?.trim() || !effectiveSecret || /[\s/@?#]/.test(host)) {
+        throw new WorkspaceError("invalid_input", "MySQL requires a host, database, username and password.");
+      }
+      await checkPostgresHost(host, rules, "MySQL");
+      config.port ??= 3306;
+      config.ssl = true;
+      config.host = host;
+      return { displayAddress: `mysql://${host}:${config.port}/${encodeURIComponent(config.database)}`, config, secret: effectiveSecret };
+    }
     if (kind === "http") {
       const checked = await checkAddress(rawAddress, rules);
       return { displayAddress: sanitizeDisplayAddress("http", checked, config), config, secret: effectiveSecret };
@@ -2219,7 +2242,7 @@ export function startDataSync(options: DataSyncOptions) {
           layer: { enum: [...dataConnectionLayers], description: "Must be 'personal' (default). Organization and department layers require automation.dataconnection.admin.create." },
           name: { type: "string", minLength: 1, maxLength: 120, description: "Display name of the personal data connection." },
           description: { type: "string", maxLength: 500, description: "Optional description of what data this connection serves." },
-          kind: { enum: [...dataConnectionKinds], description: "Connection type: postgres or http (sqlite is forbidden for personal connections)." },
+          kind: { enum: [...dataConnectionKinds], description: "Database or HTTP connection type. Personal connections cannot use local SQLite files." },
           address: { type: "string", minLength: 1, maxLength: 1000, description: "Endpoint URL or Postgres host/URL." },
           config: dataConnectionConfigSchema,
           secret: { type: "string", maxLength: 4000, description: "Optional credential (password, connection string, bearer token, or API key), sealed immediately." },
@@ -2329,7 +2352,7 @@ export function startDataSync(options: DataSyncOptions) {
           departmentId: { type: "string", minLength: 1, description: "Department id when layer is department." },
           name: { type: "string", minLength: 1, maxLength: 120, description: "Display name of the data connection." },
           description: { type: "string", maxLength: 500, description: "Optional description of what data this connection serves." },
-          kind: { enum: [...dataConnectionKinds], description: "Connection type: sqlite, postgres, or http." },
+          kind: { enum: [...dataConnectionKinds], description: "Database or HTTP connection type." },
           address: { type: "string", minLength: 1, maxLength: 1000, description: "Endpoint URL, Postgres host/URL, or absolute SQLite file path." },
           config: dataConnectionConfigSchema,
           secret: { type: "string", maxLength: 4000, description: "Optional credential (password, connection string, bearer token, or API key), sealed immediately." },
@@ -2474,6 +2497,9 @@ export function startDataSync(options: DataSyncOptions) {
           ? "Use automation.dataconnection.personal.disable to disable or re-enable another member's personal connection."
           : "You cannot modify another person's personal data connection.");
       }
+      if (!current.enabled && current.disabledBy !== context.actor.id && input.enabled) {
+        throw new WorkspaceError("forbidden", "Only an administrator can restore this connection.");
+      }
       if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
         throw new WorkspaceError("conflict", "This data connection was changed by someone else. Reload and retry.");
       }
@@ -2487,7 +2513,7 @@ export function startDataSync(options: DataSyncOptions) {
       if (input.secret !== undefined) {
         secretChanged = true;
         nextSecretText = input.secret === null || input.secret === "" ? undefined : input.secret.trim();
-      } else if (current.secretRef && (input.address !== undefined || input.config !== undefined)) {
+      } else if (current.secretRef && (input.address !== undefined || input.config !== undefined || input.accessMode !== undefined)) {
         nextSecretText = await secrets.read(current.secretRef) ?? undefined;
       }
 
@@ -2501,6 +2527,10 @@ export function startDataSync(options: DataSyncOptions) {
           secret: nextSecretText,
           rules,
         });
+        // A stored credential is bound to the original endpoint, even for a delegated editor.
+        if (current.secretRef && input.secret === undefined && normalized.displayAddress !== current.address) {
+          throw new WorkspaceError("invalid_input", "Provide a replacement credential when changing the connection destination.");
+        }
         address = normalized.displayAddress;
         config = normalized.config;
         if (normalized.secret !== nextSecretText) {
@@ -2654,7 +2684,7 @@ export function startDataSync(options: DataSyncOptions) {
       if (input.secret !== undefined) {
         secretChanged = true;
         nextSecretText = input.secret === null || input.secret === "" ? undefined : input.secret.trim();
-      } else if (current.secretRef && (input.address !== undefined || input.config !== undefined)) {
+      } else if (current.secretRef && (input.address !== undefined || input.config !== undefined || input.accessMode !== undefined)) {
         nextSecretText = await secrets.read(current.secretRef) ?? undefined;
       }
 
@@ -2668,6 +2698,10 @@ export function startDataSync(options: DataSyncOptions) {
           secret: nextSecretText,
           rules,
         });
+        // A stored credential is bound to the original endpoint, even for a delegated editor.
+        if (current.secretRef && input.secret === undefined && normalized.displayAddress !== current.address) {
+          throw new WorkspaceError("invalid_input", "Provide a replacement credential when changing the connection destination.");
+        }
         address = normalized.displayAddress;
         config = normalized.config;
         if (normalized.secret !== nextSecretText) {
@@ -2840,7 +2874,7 @@ export function startDataSync(options: DataSyncOptions) {
       openWorld: true,
       id: "automation.dataconnection.test",
       acts: [{ act: "read", resource: "automation.dataconnection", target: "id" }],
-      description: "Tests live connectivity to a configured SQLite, PostgreSQL, or HTTP data connection under deployment SSRF and network rules without returning secrets or bulk rows.",
+      description: "Tests live connectivity to a configured database or HTTP data connection under deployment SSRF and network rules without returning secrets or bulk rows.",
       input: {
         type: "object",
         additionalProperties: false,
@@ -2855,20 +2889,23 @@ export function startDataSync(options: DataSyncOptions) {
     }, async ({ id }, context) => {
       const conn = await repository.dataConnection(context.workspace, id);
       if (!conn) throw new WorkspaceError("not_found", `Data connection "${id}" does not exist.`);
-      if (conn.layer === "personal" && conn.ownerUserId !== context.actor.id) {
-        throw new WorkspaceError("forbidden", "Only the owner can test a personal data connection.");
+      if (conn.layer === "personal") await requirePersonalAccess(context, conn);
+      if (conn.layer !== "personal" && !isOrgAdmin(context)) {
+        const delegated = conn.layer === "department" && conn.departmentId
+          && await matchDeptScopePrivilege(context.workspace, context.actor.id, conn.departmentId, "departments.connections");
+        if (!delegated) {
+          if (conn.kind === "http" || !conn.allowAdhocSql) {
+            throw new WorkspaceError("forbidden", "You cannot test this shared connection.");
+          }
+          // A shared probe has the same grant, time window, concurrency and audit rules as a direct query.
+          const result = await executeAdhocSql(context, { connectionId: id, query: sqlProbe(conn.kind), rowLimit: 1 });
+          const ok = probeSucceeded(result.sampleRows);
+          return { ok, message: ok ? "Database connection succeeded." : "Unexpected database response." };
+        }
       }
-      if (conn.layer === "department" && !isOrgAdmin(context)) {
-        const matched = conn.departmentId
-          ? await matchDeptScopePrivilege(context.workspace, context.actor.id, conn.departmentId, "departments.connections")
-          : undefined;
-        if (!matched) throw new WorkspaceError("forbidden", "You cannot test a department connection outside your scope.");
-      }
-      if (conn.layer === "organization" && !isOrgAdmin(context)) {
-        throw new WorkspaceError("forbidden", "Only organization administrators can test organization data connections.");
-      }
+      if (!conn.enabled) throw new WorkspaceError("not_enabled", "This connection is disabled.");
       if (conn.layer === "personal" && conn.kind === "sqlite") {
-        throw new WorkspaceError("forbidden", "Personal data connections support PostgreSQL or HTTP APIs, not local host SQLite files.");
+        throw new WorkspaceError("forbidden", "Personal data connections cannot use local SQLite files.");
       }
       const secret = conn.secretRef ? await secrets.read(conn.secretRef) : undefined;
       return testDataConnection({
@@ -2975,7 +3012,11 @@ export function startDataSync(options: DataSyncOptions) {
         if (!permitted) continue;
         const version = await repository.dataNodeVersion(context.workspace, node.id, node.currentVersion);
         if (!version) continue;
-        const allowAdhocSql = admin || grants.some((g) => g.allowAdhocSql);
+        let allowAdhocSql = false;
+        if (node.kind === "database_query" && (admin || grants.some(g => g.allowAdhocSql))) {
+          const connection = await repository.dataConnection(context.workspace, node.connectionId);
+          allowAdhocSql = Boolean(connection?.enabled && connection.allowAdhocSql);
+        }
         usable.push(usableNodeViewOf(node, version, allowAdhocSql, version.sensitivityLabelId ? labels.get(version.sensitivityLabelId) : undefined));
       }
       return { nodes: usable };
@@ -3053,7 +3094,7 @@ export function startDataSync(options: DataSyncOptions) {
       const allowedColumns = (input.allowedColumns ?? []).map((c) => c.trim()).filter(Boolean);
 
       if (input.kind === "database_query") {
-        if (connection.kind !== "sqlite" && connection.kind !== "postgres") {
+        if (connection.kind === "http") {
           throw new WorkspaceError("invalid_input", `Connection "${connection.name}" is an HTTP connection and cannot publish a database_query node.`);
         }
         if (!isQuerySpec(input.spec)) throw new WorkspaceError("invalid_input", "database_query node requires spec.queryTemplate.");

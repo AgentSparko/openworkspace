@@ -47,6 +47,15 @@ export interface SchedulePreview {
   occurrences: FlowScheduleOccurrence[];
 }
 
+/** A grant exposes a query target by its published name. Several nodes can share one connection. */
+export function sharedSqlTargets(nodes: UsableDataNode[]) {
+  const names = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.adhocConnectionId && !names.has(node.adhocConnectionId)) names.set(node.adhocConnectionId, node.name);
+  }
+  return Array.from(names, ([id, name]) => ({ id, name }));
+}
+
 export const api = {
   folders: () => callCapability<{ id: string; name: string; kind: string }[]>("drive.file.list", {}),
   calendars: () => callCapability<{ id: string; name: string; access: string }[]>("calendar.calendar.list"),
@@ -101,6 +110,7 @@ export const api = {
   starters: () => callCapability<FlowStarter[]>("automation.starter.list", {}),
   // A spreadsheet's tables and named ranges, through the office module's capability, as the person choosing one (F4).
   tables: (file: string) => callCapability<SheetRanges>("office.range.list", { id: file }),
+  templates: () => callCapability<{ id: string; title: string; status: string }[]>("office.template.org.list", {}),
   async recentEvents(type: string, signal: AbortSignal) {
     const recent: EventPage["events"] = [];
     let after: string | undefined;
