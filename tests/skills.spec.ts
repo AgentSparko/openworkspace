@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { turnOff, turnOnWithDefaults } from "./support/features";
+import { resetPreferences, setLanguage } from "./support/localization";
 import { STUB_KEY, startModelStub } from "./support/model-stub.mjs";
 import { SERVER, startEmpty } from "./support/workspace";
 
@@ -106,6 +107,38 @@ test("WAT-29: Ada describes a skill, reads the draft, names it and turns it on; 
   await expect(page.getByRole("listbox", { name: "Skills" })).toHaveCount(0);
 });
 
+test("Studio localizes all four sections and the skill flow picker in both packs on a phone", async ({ page, request }) => {
+  const flow = await capability<{ id: string; draftRevision: number }>(request, "automation.flow.create", { definition: {
+    document: { dsl: "1.0.0", namespace: "default", name: "daily", version: "1.0.0", title: "每日摘要" },
+    input: { schema: { format: "json", document: { type: "object", properties: { topic: { type: "string" } } } } },
+    do: [{ summarize: { call: "automation.ai.ask:1@default", with: { prompt: "Summarize." }, export: { as: "${ $context + { summarize: . } }" } } }],
+  } });
+  await capability(request, "automation.flow.turnon", { id: flow.id, revision: flow.draftRevision });
+  await setLanguage(request, "zh-CN");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const pack of ["google", "slack"]) {
+      await page.goto(`/?pack=${pack}#/flows`);
+      const nav = page.getByRole("navigation", { name: "Studio", exact: true });
+      await expect(nav.getByRole("link")).toHaveText(["发现", "流程", "技能", "审批"]);
+      await expect(nav.getByRole("link", { name: "发现" })).toHaveAttribute("aria-current", "page");
+      await nav.getByRole("link", { name: "技能" }).click();
+      await page.getByRole("main").getByRole("button", { name: "创建", exact: true }).click();
+      const form = page.getByRole("form", { name: "新建技能" });
+      await form.getByRole("button", { name: "添加流程" }).click();
+      await form.getByRole("button", { name: /每日摘要.*输入字段：topic/ }).click();
+      await expect(form.getByRole("textbox", { name: "说明" })).toHaveValue("");
+      const picker = form.getByRole("group", { name: "关联流程" });
+      expect(await picker.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await picker.getByRole("button", { name: "移除“每日摘要”" }).click();
+      await expect(picker.getByText("每日摘要")).toHaveCount(0);
+    }
+  } finally {
+    await resetPreferences({ request });
+    await capability(request, "automation.flow.delete", { id: flow.id });
+  }
+});
+
 test("Studio saves a customized skill and reopens it under the same rail", async ({ page }) => {
   await page.goto("/#/flows/skills");
   const name = `Studio summary ${Date.now()}`;
@@ -166,9 +199,25 @@ test("FAT-14: Ada chooses her skill in a flow's Ask step; turned off, the checks
   await skills.getByRole("checkbox", { name: skill.name }).check();
   await expect(page.getByRole("status").filter({ hasText: "Checks pass" })).toBeVisible();
 
+  const saved = await capability<{ draftRevision: number }>(request, "automation.flow.get", { id: flow.id });
+  await capability(request, "automation.flow.turnon", { id: flow.id, revision: saved.draftRevision });
   await capability(request, "copilot.skill.turnoff", { id: skill.id });
   await page.reload();
   await page.getByRole("list", { name: "Steps" }).locator('[data-pointer="/do/0/summarize"]').click();
   await expect(panel.getByText(`The step summarize applies the skill ${skill.name}, which cannot be used`)).toBeVisible();
   await expect(panel.getByRole("checkbox", { name: `${skill.name} (off or unavailable)` })).toBeChecked();
+  await setLanguage(request, "zh-CN");
+  try {
+    await page.reload();
+    await expect(page.locator(".fl-card-finding").filter({ hasText: `技能“${skill.name}”已关闭或不可用` })).toContainText("请在 Studio 的“技能”中开启");
+
+    // A skill can be turned off after activation. Both the run and the step must explain how to fix it.
+    const started = await capability<{ run: string }>(request, "automation.flow.run", { id: flow.id, mode: "live" });
+    await page.goto(`/#/flows/r/${started.run}`);
+    await expect(page.locator(".fl-run-error")).toContainText("此步骤选择的某个技能不可用");
+    await expect(page.locator(".fl-failure")).toContainText("请在 Studio 的“技能”中开启");
+  } finally {
+    await resetPreferences({ request });
+    await capability(request, "automation.flow.delete", { id: flow.id });
+  }
 });

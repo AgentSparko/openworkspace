@@ -1,4 +1,5 @@
 import { AgentEntryMark } from "@open-workspace/client-core/AgentEntryMark";
+import { CapabilityRefusal } from "@open-workspace/client-core/capabilities";
 import { useSession } from "@open-workspace/client-core/account";
 import { approvalStarterTemplates } from "@open-workspace/core/approvals";
 import { useId, useMemo, useRef, useState } from "react";
@@ -16,7 +17,7 @@ import { Check, CircleAlert, CirclePause, ChevronLeft, ChevronRight, Play, Star,
 import { SelectControl } from "@open-workspace/client-core/ui/Select";
 import { api, finished, useAutomationAdminPrivileges, useLoaded, usePolling } from "./api";
 import { FlowMarks } from "./FlowMarks";
-import { eventName } from "./labels";
+import { eventName, failureMessage } from "./labels";
 import { isTimed, scheduleLine } from "./Chart";
 import { ShareReport } from "./ShareReport";
 
@@ -82,7 +83,12 @@ export function Discover({ compact, approvals }: { compact?: boolean; approvals?
       const flow = await api.create(proposal.definition, proposal.name);
       open(`#/flows/f/${flow.id}`);
     } catch (error) {
-      setProblem(errorText(error));
+      const code = error instanceof CapabilityRefusal ? error.code : "";
+      if (code === "not_enabled") setProblem(t("flows.describe.disabled"));
+      else if (code === "not_configured") setProblem(t("flows.describe.unavailable"));
+      else if (code === "rate_limited" || code === "unavailable") setProblem(t("flows.describe.busy"));
+      else if (code === "forbidden") setProblem(t("flows.describe.forbidden"));
+      else setProblem(t("flows.describe.failed"));
     } finally {
       setDrafting(false);
     }
@@ -123,7 +129,7 @@ export function Discover({ compact, approvals }: { compact?: boolean; approvals?
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); void describe(); }
           }} onChange={(event) => setWords(event.target.value)}/>
         <div className="fl-describe-actions">
-          <p id={`${id}-note`} className="fl-field-hint">{drafts && !ready ? drafts.reason ?? t("flows.describe.unavailable") : t("flows.describe.note")}</p>
+          <p id={`${id}-note`} className="fl-field-hint">{drafts && !ready ? t(drafts.state === "not_enabled" ? "flows.describe.disabled" : "flows.describe.unavailable") : t("flows.describe.note")}</p>
           <button type="submit" className="fl-button primary fl-describe-create" disabled={!ready || drafting || !words.trim()}>
             <AgentEntryMark size={18}/>{drafting ? t("flows.describe.creating") : t("flows.describe.create")}</button>
         </div>
@@ -253,7 +259,7 @@ export function MyFlows({ compact, me, onRan }: { compact?: boolean; me?: string
     </div>}
     {failing.map((flow) => <p key={flow.id} className="fl-notice" role="alert">
       {flow.paused ? <CirclePause size={18}/> : <CircleAlert size={18}/>}
-      {flow.paused ? t("flows.mine.paused", { name: flow.name, reason: flow.paused.reason }) : t("flows.mine.failing", { name: flow.name, count: String(flow.failing!.runs), message: flow.failing!.error?.message ?? "" })}
+      {flow.paused ? t("flows.mine.paused", { name: flow.name, reason: flow.paused.reason }) : t("flows.mine.failing", { name: flow.name, count: String(flow.failing!.runs), message: flow.failing!.error ? failureMessage(flow.failing!.error, t) : "" })}
       <a href={`#/flows/f/${flow.id}`}>{t("flows.mine.open")}</a>
     </p>)}
     {problem && <p className="fl-error" role="alert">{problem}</p>}
@@ -429,7 +435,7 @@ export function Activity({ compact, onlyFlow }: { compact?: boolean; onlyFlow?: 
   const names = useMemo(() => new Map((flows.value ?? []).map((entry) => [entry.id, entry.name])), [flows.value]);
   const row = (run: FlowRunSummary) => <tr key={run.id}>
     <td><a href={`#/flows/r/${run.id}`}>{run.name ?? names.get(run.flow) ?? t("flows.activity.deleted")}</a>{run.mode === "test" && <span className="fl-shared">{t("flows.run.test")}</span>}</td>
-    <td><span className={`fl-badge ${run.state}`}>{t(`flows.state.${run.state}`)}</span>{run.error && !compact && <span className="fl-run-error">{run.error.message}</span>}
+    <td><span className={`fl-badge ${run.state}`}>{t(`flows.state.${run.state}`)}</span>{run.error && !compact && <span className="fl-run-error">{failureMessage(run.error, t)}</span>}
       {run.state === "waiting" && run.reason && !compact && <span className="fl-run-note">{run.reason}</span>}</td>
     {!compact && <td>{run.actor?.name ?? ""}</td>}
     <td>{formatWhen(run.at, locale)}</td>

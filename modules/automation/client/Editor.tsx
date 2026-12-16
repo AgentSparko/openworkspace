@@ -19,7 +19,7 @@ import { ArrowLeft, Bell, CircleAlert, CircleCheck, Clock3, Download, FlaskConic
 import { api, finished, useAutomationAdminPrivileges, useLoaded, usePolling } from "./api";
 import { AgentEntryMark } from "@open-workspace/client-core/AgentEntryMark";
 import { moduleLabel } from "./FlowMarks";
-import { actionDescription, actionHint, availabilityHint, inputChoices, inputOption, inputText, type InputSchema } from "./labels";
+import { actionDescription, actionHint, availabilityHint, diagnostic, inputChoices, inputOption, inputText, type InputSchema } from "./labels";
 import { Chart, STARTER, stepName, stepTitle } from "./Chart";
 import { RunSummary, StepDetail, stepsByPointer } from "./Run";
 import { OrganizationApprovals } from "./OrganizationApprovals";
@@ -154,6 +154,18 @@ export function FlowEditor({ id, back, me }: { id: string; back: string; me?: st
   const organizationReview = requiresOrganizationReview(definition);
   const findings = reported?.map((finding) => {
     if (finding.code === "no_steps") return { ...finding, message: t("flows.checks.noSteps"), fix: t("flows.checks.addStep") };
+    if (finding.code === "expression_invalid" || finding.code === "variable_unavailable") {
+      const message = diagnostic(finding.code === "expression_invalid" ? "flows.checks.expression" : "flows.checks.unavailableVariable", finding.message, t);
+      return { ...finding, message, fix: diagnostic("flows.checks.reselectVariable", finding.fix, t) };
+    }
+    if (finding.code === "skills_unavailable") return { ...finding, message: t("flows.skills.unavailable"), fix: t("flows.skills.remove") };
+    if (finding.code === "skill_off") {
+      const step = all.find(each => each.pointer === finding.pointer?.split("/with/")[0]);
+      const message = step && finding.skillName
+        ? t("flows.skills.checkNamed", { step: step.name, name: finding.skillName })
+        : t("flows.skills.checkMissing");
+      return { ...finding, message, fix: t("flows.skills.reselect") };
+    }
     if (finding.code === "acts_outside" || finding.code === "cannot_undo") {
       const step = all.find(each => each.pointer === finding.pointer);
       if (step?.kind !== "call") return finding;
