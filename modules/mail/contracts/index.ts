@@ -197,6 +197,8 @@ export interface MailAttachment { blobId: string; name: string; type: string; si
 
 /** A message as Web Mail reads it: its text, never its HTML as such, which E4 cleans (MAIL-060). */
 export interface MailMessage extends MailSummary {
+  groupAddresses?: string[];
+  replyFrom?: string;
   threadId: string;
   cc: string[];
   bcc: string[];
@@ -365,8 +367,55 @@ export interface MailAccount {
  */
 export interface MailSharedCandidate { address: string; name?: string; opened: boolean }
 
+export const mailPolicyFields = ["inbound", "domains", "outbound"] as const;
+export const mailPolicySettingKeys = mailPolicyFields.map(field => "mail.external." + field);
+export const externalMailModes = ["internal", "replies", "domains", "all"] as const;
+export type ExternalMailMode = (typeof externalMailModes)[number];
+export const groupMailSenders = ["off", "managers", "members"] as const;
+export const groupReplyModes = ["sender", "group", "managers", "custom"] as const;
+export type MailPolicyTarget = "organization" | "department" | "group" | "user" | "address";
+export interface MailPolicyValues {
+  inbound?: ExternalMailMode;
+  domains?: string[];
+  outbound?: boolean;
+}
+export interface GroupMailOptions {
+  active?: boolean;
+  sendAs: (typeof groupMailSenders)[number];
+  reply: (typeof groupReplyModes)[number];
+  replyAddress?: string;
+}
+export interface MailPolicyQuery {
+  scope: MailPolicyTarget;
+  id?: string;
+}
+export interface MailPolicyUpdate extends MailPolicyQuery, MailPolicyValues {
+  version: string;
+  options?: GroupMailOptions;
+}
+export interface MailPolicyView {
+  own: MailPolicyValues;
+  effective: Required<MailPolicyValues>;
+  sources: Record<keyof MailPolicyValues, { layer: string; names: string[] }>;
+  version: string;
+  options?: GroupMailOptions;
+  address?: string;
+  targets?: { scope: MailPolicyTarget; id: string; name: string }[];
+  identities?: GroupMailIdentity[];
+}
+export interface GroupMailIdentity {
+  id: string;
+  name: string;
+  address: string;
+  outbound: boolean;
+  authority: "managers" | "members";
+  groupOutbound: boolean;
+}
+
 /** A message to send. `send` is the id the workspace keeps until the outcome is known (MAIL-021). */
 export interface OutgoingMessage {
+  /** Keep list addresses in public headers, separate from the delivery envelope. */
+  visibleRecipients?: { to: string[]; cc: string[] };
   send: string;
   /** The message's Message-ID, made by the workspace before it is submitted, so that a retry finds the first. */
   messageId: string;
@@ -559,6 +608,7 @@ export type MailMove = (typeof mailMoves)[number];
  * place (RFC 8621, section 4.6): each save answers the id to name next time.
  */
 export interface MailDraft {
+  groupFrom?: string;
   id: string;
   from: string;
   to: string[];
@@ -577,6 +627,7 @@ export interface MailDraft {
 }
 /** A draft as a provider writes it. `messageId` is kept from save to save. */
 export interface OutgoingDraft {
+  visibleRecipients?: OutgoingMessage["visibleRecipients"];
   messageId: string;
   from: string;
   to: string[];

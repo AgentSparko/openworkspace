@@ -4,6 +4,12 @@ The mail module ([modules/mail](../../modules/mail/README.md)) draws Web Mail fr
 
 Read from Gmail on 2026-11-20 in a window 2560×1313 CSS pixels, light theme, default density. Nothing was changed in the account, and none of its content is recorded here. Positions are from the window's left edge; the list, the conversation and the composer keep their sizes at other widths, and what stretches is said.
 
+## Group mail
+
+Google Groups shows an address and membership subscription in My groups. The Mail composer keeps the group address in From, separate from the personal mailbox where Sent is stored. Group conversations offer explicit reply targets. The administration panel uses the existing settings row, selection control, source labels and effective permissions table in both interface packs. In the supplied 4288 × 2361 Google Groups reference the two-line group entry runs from y=424 to y=514 (90 image pixels), with a 56 image-pixel avatar and a separate subscription selector. These are screenshot pixels, without an assumed CSS scale.
+
+The source table and the administrator assistant are specific to Open Workspace. At 1440 × 900 in Chrome both packs use a 16 CSS px gap between form sections and a 12 CSS px inset for the selected-scope request. Opening the help text shows a read-only prompt with the exact target. Copying it never executes an action. The address can be paused while keeping internal discussions.
+
 ## The inbox
 
 In the workspace header at 1280px a long account name left 192–214px for search. The options panel needs space for a 120px label and a date field. Above 960px it uses at least 416px. At narrower widths it leaves 8px on either side of the screen. Escape closes an open folder picker first, then returns focus to the options button. New and renamed labels use the workspace dialog with a 480px maximum width, 24px padding and 16px minimum side margins.

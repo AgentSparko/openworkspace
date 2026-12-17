@@ -166,6 +166,7 @@ Decisions so far:
 | [0121](decisions/0121-notification-feeds.md) | Shared notification records, optional app feeds and Chat read positions |
 | [0122](decisions/0122-projects.md) | One project workspace with independent source permissions |
 | [0123](decisions/0123-activity-retention.md) | Organization event retention and personal work reports |
+| [0124](decisions/0124-group-mail.md) | Separate group addresses, individual mail policies and verified replies |
 
 ## Rules
 
