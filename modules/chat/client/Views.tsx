@@ -9,10 +9,11 @@ import { capability, provideSurface } from "@open-workspace/client-core/surface"
 import { useLocale, useT } from "@open-workspace/client-core/i18n";
 import { displayTimeZone } from "@open-workspace/client-core/localization";
 import { formatActivity, formatWhen } from "@open-workspace/client-core/model";
-import { errorText } from "@open-workspace/client-core/shell";
-import { AtSign, Clock3, MessageCircleReply, MessageSquare, Pin, Search, StarFilled } from "@open-workspace/client-core/ui/icons";
+import { errorText, Popover } from "@open-workspace/client-core/shell";
+import { IconButton } from "@open-workspace/client-core/ui/IconButton";
+import { AtSign, Clock3, EllipsisVertical, MarkChatRead, MarkChatUnread, MessageCircleReply, MessageSquare, Pin, Search, StarFilled } from "@open-workspace/client-core/ui/icons";
 import { SelectControl } from "@open-workspace/client-core/ui/Select";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ChatLoading } from "./ChatLoading";
 import { chatApi } from "./api";
 import { nameOf } from "./Conversation";
@@ -32,6 +33,7 @@ import { AuthorName, Avatar, External } from "./Message";
 interface HomeEntry {
   view: ConversationView;
   thread?: ChatMessage;
+  canReadAll?: boolean;
 }
 
 function homeTime({ view, thread }: HomeEntry) {
@@ -59,8 +61,14 @@ function ThreadPreview({ thread, me }: { thread: ChatMessage; me: string }) {
   </>;
 }
 
-export function ConversationRow({ view, thread, me, split, active, onUnread, home }: HomeEntry & {
-  me: string; split?: boolean; active?: boolean; onUnread?(): void; home?: boolean;
+interface HomeActions {
+  options(view: ConversationView): ReactNode;
+  save(work: Promise<unknown>): void;
+  markUnread(conversation: string, message: string, thread?: string): void;
+}
+
+export function ConversationRow({ view, thread, me, split, active, onUnread, home, canReadAll }: HomeEntry & {
+  me: string; split?: boolean; active?: boolean; onUnread?(): void; home?: HomeActions;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -73,7 +81,12 @@ export function ConversationRow({ view, thread, me, split, active, onUnread, hom
   // A removed root needs a live reply target to open its thread (CHAT-044).
   const latest = thread?.replies?.latestReply;
   const message = thread?.removed && latest?.state === "available" ? latest.message : undefined;
-  return <li className={onUnread ? "ch-row-with-summary" : undefined} data-pinned={view.pinned ? "true" : undefined}>
+  const target = thread ? (latest?.state === "available" ? latest.message : undefined) : last?.id;
+  const toggle = unread ? () => home?.save(chatApi.read(view.id, thread?.id))
+    : target ? () => home?.markUnread(view.id, target, thread?.id) : undefined;
+  const label = t(unread ? "chat.markAsRead" : "chat.markAsUnread");
+  const Icon = unread ? MarkChatRead : MarkChatUnread;
+  return <li data-pinned={view.pinned ? "true" : undefined}>
     <a className={`ch-row ${unread ? "unread" : ""}`} data-kind={view.kind} aria-current={active || undefined} href={conversationHref({ conversation: view.id, thread: thread?.id, message }, split)}>
       <span className="ch-row-avatar">
         {view.kind === "space" || view.kind === "group"
@@ -105,12 +118,25 @@ export function ConversationRow({ view, thread, me, split, active, onUnread, hom
         </span>
       </span>
     </a>
-    {onUnread && <button type="button" className="ch-icon-button ch-row-summary" aria-label={t("chat.askUnread", { name })} title={t("chat.askUnread", { name })}
-      onClick={onUnread}><AgentEntryMark size={20}/></button>}
+    {home && (!thread || toggle) && <div className="ch-home-actions">
+      {onUnread && <button type="button" className="ch-icon-button" aria-label={t("chat.askUnread", { name })} title={t("chat.askUnread", { name })}
+        onClick={onUnread}><AgentEntryMark size={20}/></button>}
+      {toggle && <IconButton size="sm" icon={Icon} label={label} data-tooltip={label} onClick={toggle}/>}
+      <Popover className="ch-nav-more" label={t("chat.sections.conversationActions", { name })} icon={<EllipsisVertical size={16}/>}>
+        {toggle && <button type="button" onClick={toggle}><Icon size={20}/>{label}</button>}
+        {!thread && home.options(view)}
+        {canReadAll && <>
+          <hr/>
+          <button type="button" onClick={() => home.save(chatApi.readAll(view.id))}>
+            <MarkChatRead size={20}/>{t("chat.markAllAsRead")}</button>
+        </>}
+      </Popover>
+    </div>}
   </li>;
 }
 
-export function HomeList({ conversations, me, current, currentThread, split }: {
+export function HomeList({ conversations, me, current, currentThread, split, actions }: {
+  actions: HomeActions;
   conversations: ConversationView[] | undefined; me: string; current?: string; currentThread?: string; split: boolean;
 }) {
   const t = useT();
@@ -171,7 +197,8 @@ export function HomeList({ conversations, me, current, currentThread, split }: {
     if (!view.muted && !threadsOnly && (!unreadOnly || view.unread)) {
       // Mentions in replies belong to their own rows. Starred and the drawer keep the combined count.
       const inThreads = threads.reduce((sum, root) => sum + (root.replies?.mentions ?? 0), 0);
-      add({ view: inThreads ? { ...view, mentions: Math.max(0, view.mentions - inThreads) } : view });
+      const canReadAll = view.unread > 0 || view.threadUnread > 0 || view.mentions > 0 || threads.some(root => root.replies?.unread);
+      add({ view: inThreads ? { ...view, mentions: Math.max(0, view.mentions - inThreads) } : view, canReadAll });
     }
     for (const thread of threads) {
       if (view.muted && !thread.replies?.following) continue;
@@ -181,8 +208,8 @@ export function HomeList({ conversations, me, current, currentThread, split }: {
   function rows(entries: HomeEntry[], label: string) {
     const pinnedAt = (entry: HomeEntry) => entry.thread ? 0 : entry.view.pinnedAt ?? 0;
     entries.sort((a, b) => pinnedAt(b) - pinnedAt(a) || homeTime(b) - homeTime(a));
-    return <ul className="ch-rows" aria-label={label}>{entries.map(({ view, thread }) =>
-      <ConversationRow key={thread?.id ?? view.id} home view={view} thread={thread} me={me} split={split}
+    return <ul className="ch-rows" aria-label={label}>{entries.map(({ view, thread, canReadAll }) =>
+      <ConversationRow key={thread?.id ?? view.id} home={actions} canReadAll={canReadAll} view={view} thread={thread} me={me} split={split}
         active={current === view.id && currentThread === thread?.id}
         onUnread={!thread && offered && eligible(view) ? () => askUnread(view.id) : undefined}/>)}</ul>;
   }

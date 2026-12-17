@@ -874,8 +874,19 @@ test("CAT-13 and CAT-14: unread replies of two threads stay apart, and the launc
   await openConversation(grace, room.id);
   await expect(message(timeline(grace), "Topic one").getByLabel("1 unread reply")).toBeVisible();
   await expect(message(timeline(grace), "Topic two").getByLabel("1 unread reply")).toBeVisible();
-  const link = chatNav(grace).getByRole("link", { name: new RegExp(room.name) });
-  await expect(link.getByLabel("2 threads with unread replies")).toBeVisible();
+  const row = chatNav(grace).locator(".ch-nav-row").filter({ has: grace.getByRole("link", { name: new RegExp(room.name) }) });
+  const dot = row.getByRole("button", { name: "2 threads with unread replies" });
+  await grace.bringToFront();
+  await dot.hover();
+  await expect(grace.getByRole("tooltip")).toHaveText("2 threads with unread replies");
+  await dot.click();
+  const browser = grace.getByRole("dialog", { name: `Threads in ${room.name}` });
+  for (const name of ["Following", "Unread"]) {
+    await expect(browser.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+  }
+  await expect(browser.getByRole("link")).toHaveCount(2);
+  await expect(browser.getByRole("link").first()).toContainText(second.text);
+  await grace.keyboard.press("Escape");
   await grace.getByRole("button", { name: "Apps", exact: true }).click();
   const unread = await call<{ conversations: number }>(grace, "chat.unread.get");
   await expect(grace.locator(".apps-card").getByRole("link", { name: /Chat/ }).getByLabel(`${unread.conversations} unread`)).toBeVisible();
@@ -883,9 +894,81 @@ test("CAT-13 and CAT-14: unread replies of two threads stay apart, and the launc
   // Opening one thread leaves the other unread, and the thread badge stays (CAT-13).
   await message(timeline(grace), "Topic one").getByRole("link", { name: /1 reply/ }).click();
   await expect(message(thread(grace), "A reply to Topic one")).toBeVisible();
-  await expect(link.getByLabel("1 thread with unread replies")).toBeVisible();
+  const remaining = row.getByRole("button", { name: "1 thread with unread replies" });
+  await expect(remaining).toBeVisible();
   await expect(message(timeline(grace), "Topic two").getByLabel("1 unread reply")).toBeVisible();
   await expect(message(timeline(grace), "Topic one").getByLabel("1 unread reply")).toHaveCount(0);
+  await remaining.click();
+  await expect(browser.getByRole("link")).toHaveCount(1);
+  await browser.getByRole("link", { name: /Topic two/ }).click();
+  await expect(message(thread(grace), "A reply to Topic two")).toBeVisible();
+  await expect(remaining).toHaveCount(0);
+});
+
+test("CHAT-031: the drawer and Home mark a direct conversation or one Home thread read in place", async ({}, info) => {
+  const [, ada, grace] = accounts;
+  const { id: conversation } = await call<Conversation>(ada, "chat.conversation.create", { kind: "direct", people: [ids.grace] });
+  const send = (text: string, thread?: string) => call<Message>(ada, "chat.message.send", { conversation, text, thread });
+  const topic = await send(`Review ${Date.now()}`);
+  await call(grace, "chat.thread.follow", { conversation, thread: topic.id, following: true });
+  await send("Initial reply", topic.id);
+  await call(grace, "chat.read.mark", { conversation });
+  await visit(grace, "#/chat");
+  const row = chatNav(grace).locator(".ch-nav-row").filter({ has: grace.locator(`a[href="#/chat/c/${conversation}"]`) });
+  const dot = row.getByRole("button", { name: "1 thread with unread replies" });
+  await expect(dot).toBeVisible();
+  await dot.click({ button: "right" });
+  await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: /^(Star|Remove star)$/ })).toHaveCount(0);
+  await info.attach("Home drawer menu", { body: await row.locator(".popover-items").screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await row.getByRole("button", { name: "Mark all as read" }).click();
+  await expect(dot).toHaveCount(0);
+  await send("Another reply", topic.id);
+  await expect(dot).toBeVisible();
+  const home = grace.getByRole("region", { name: "Home", exact: true });
+  const reply = home.locator(`a[href^="#/chat/c/${conversation}/t/${topic.id}"]`);
+  await expect(reply).toContainText("Another reply");
+  const topicRow = reply.locator("..");
+  await grace.bringToFront();
+  await reply.click({ button: "right" });
+  await expect(home.locator(".popover.open")).toHaveCount(0);
+  await grace.keyboard.press("Escape");
+  await reply.hover();
+  const read = topicRow.getByRole("button", { name: "Mark as read", exact: true });
+  await expect(read).toBeVisible();
+  await info.attach("Home thread actions", { body: await topicRow.screenshot(), contentType: "image/png" });
+  await read.click();
+  await expect(dot).toHaveCount(0);
+  await topicRow.getByRole("button", { name: "Mark as unread" }).click();
+  await expect(dot).toBeVisible();
+  await send("Latest reply", topic.id);
+  const last = await send(`Action items ${Date.now()}`);
+  const main = home.getByRole("link").filter({ hasText: last.text });
+  await main.hover();
+  const mainRow = main.locator("..");
+  await mainRow.getByRole("button", { name: "Mark as read", exact: true }).click();
+  await expect(dot).toBeVisible();
+  await expect(reply).toHaveClass(/unread/);
+  // Unfollowing hides the drawer dot, but the unread row on Home still belongs to this conversation.
+  await call(grace, "chat.thread.follow", { conversation, thread: topic.id, following: false });
+  await expect(dot).toHaveCount(0);
+  await expect(reply).toHaveClass(/unread/);
+  await mainRow.getByRole("button", { name: /Conversation options/ }).click();
+  await expect(home.getByRole("button", { name: "Mark all as read" })).toBeVisible();
+  await expect(mainRow.getByRole("button", { name: "Open chat in a pop-up" })).toBeVisible();
+  await expect(mainRow.getByText("Move conversation", { exact: true })).toBeVisible();
+  await info.attach("Home conversation menu", { body: await mainRow.locator(".popover-items").screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await mainRow.locator("summary").filter({ hasText: /^Mute/ }).click();
+  await mainRow.getByRole("button", { name: "30 minutes" }).click();
+  const resume = mainRow.getByRole("button", { name: /Resume notifications/ });
+  await expect(resume).toBeVisible();
+  await resume.click();
+  await expect(mainRow.locator("summary").filter({ hasText: /^Mute/ })).toBeVisible();
+  await home.getByRole("button", { name: "Mark all as read" }).click();
+  await expect(row.locator(".ch-badge, .ch-dot")).toHaveCount(0);
+  await expect(reply).toContainText("Latest reply");
+  await expect(reply).not.toHaveClass(/unread/);
+  await expect(grace).toHaveURL(/#\/chat$/);
 });
 
 test("CHAT-032: direct notifications offer On and Off, and ignoring preserves the choice", async ({ page }) => {
@@ -915,6 +998,7 @@ test("CHAT-032: direct notifications offer On and Off, and ignoring preserves th
     expect((await call<{ message: string }[]>(page, "chat.notification.list")).some(entry => entry.message === silent.id)).toBe(false);
     await expect(row.getByRole("link")).toHaveClass(/unread/);
     await row.click({ button: "right" });
+    await row.locator("summary").filter({ hasText: /^Notifications/ }).click();
     await expect(row.getByRole("radio")).toHaveCount(2);
     const off = row.getByRole("radio", { name: "Off", exact: true });
     await expect(off).toBeChecked();
@@ -924,6 +1008,7 @@ test("CHAT-032: direct notifications offer On and Off, and ignoring preserves th
     await page.reload();
     await expect(row.getByRole("link")).not.toHaveClass(/unread/);
     await row.click({ button: "right" });
+    await row.locator("summary").filter({ hasText: /^Notifications/ }).click();
     await expect(off).toBeDisabled();
     await row.getByRole("button", { name: "Stop ignoring" }).click();
     await expect(home).toContainText("Still in Home");
@@ -953,6 +1038,7 @@ test("CHAT-031: ignored spaces stay quiet in the drawer and only followed topics
     await expect(home).toContainText("Initial agenda");
     await expect(rows.first()).toContainText(room.name);
     await link.click({ button: "right" });
+    await spaces.locator("summary").filter({ hasText: /^Notifications/ }).click();
     await spaces.getByRole("button", { name: "Ignore conversation" }).click();
     await expect(link).toHaveAttribute("data-ignored", "true");
     await ada.keyboard.press("Escape");
@@ -987,6 +1073,7 @@ test("CHAT-031: ignored spaces stay quiet in the drawer and only followed topics
     await call(ada, "chat.thread.follow", { conversation: room.id, thread: root.id, following: false });
     await expect(home).toHaveCount(0);
     await link.click({ button: "right" });
+    await spaces.locator("summary").filter({ hasText: /^Notifications/ }).click();
     await spaces.getByRole("button", { name: "Stop ignoring" }).click();
     await expect(home).toHaveCount(3);
     await expect(home.filter({ hasText: "please confirm" })).toHaveCount(1);
