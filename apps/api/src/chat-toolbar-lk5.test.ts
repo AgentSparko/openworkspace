@@ -98,6 +98,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
     const graceId = idOf("grace");
     const linusId = idOf("linus");
 
+    const dm = await ok<ConversationView>("chat.conversation.create", { kind: "direct", people: [graceId] });
+    const direct = { conversation: dm.id };
+    await ok("chat.message.send", { ...direct, text: "Private history" });
+    await mcpOk("chat.preference.update", { ...direct, blocked: true }, grace);
+    assert.equal((await ok<{ may: { post: { allowed: boolean } } }>("chat.conversation.get", direct)).may.post.allowed, false);
+    const shared = await ok<ConversationView>("chat.conversation.create", { kind: "space", name: "Shared", people: [idOf("ada"), graceId] }, linus);
+    for (const user of [grace, linus]) await ok("chat.preference.update", { conversation: shared.id, notify: "all" }, user);
+    const post = await ok<{ id: string }>("chat.message.send", { conversation: shared.id, text: "Shared before leaving" }, ada);
+    const alerted = async (user: Headers) => (await ok<{ message: string }[]>("chat.notification.list", {}, user)).some(row => row.message === post.id);
+    assert.equal(await alerted(grace), false);
+    assert.equal(await alerted(linus), true);
+    await ok("chat.conversation.leave", { conversation: shared.id }, ada);
+    const afterLeave = await ok("chat.conversation.get", { conversation: shared.id }, grace);
+    assert.deepEqual(afterLeave.blockedSenders, [idOf("ada")]);
+    assert.equal(afterLeave.memberCount, 2);
+    await ok("chat.preference.update", { ...direct, blocked: false, hidden: true }, grace);
+    const visible = async () => (await mcpOk<ConversationView[]>("chat.conversation.list", {}, grace)).some(row => row.id === dm.id);
+    assert.equal(await visible(), false);
+    await ok("chat.message.send", { ...direct, text: "Visible again" });
+    assert.equal(await visible(), true);
+    await mcpOk("chat.conversation.clear", { ...direct, hide: true }, grace);
+    assert.equal(await visible(), false);
+    assert.equal((await ok("chat.message.list", direct, grace)).messages.length, 0);
+    assert.equal((await ok("chat.message.list", direct)).messages.length, 2);
+
     // Create a space with Ada (manager), Grace, and Linus.
     const space = await ok<ConversationView>("chat.conversation.create", {
       kind: "space",
