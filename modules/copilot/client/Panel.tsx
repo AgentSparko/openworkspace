@@ -7,11 +7,10 @@ import { useT } from "@open-workspace/client-core/i18n";
 import {
   ArrowLeft,
   EllipsisVertical,
-  ExternalLink,
-  Fit,
   History as HistoryIcon,
   Link,
   Maximize,
+  Minimize,
   Plus,
   Search,
   SlidersHorizontal,
@@ -28,6 +27,7 @@ import { GemsPanel } from "./GemsPanel";
 import { History } from "./History";
 import { PersonalSettingsModal, type PersonalSettingsTab } from "./PersonalSettingsModal";
 import { ResearchPanel } from "./ResearchPanel";
+import { openFullPage } from "./page-navigation";
 import { startOver } from "./store";
 import "./copilot.css";
 
@@ -83,7 +83,7 @@ export default function Panel({ close, expanded, toggleExpand }: SidePanelProps)
 
   const openFullCopilot = () => {
     setToolsOpen(false);
-    window.location.hash = "#/copilot";
+    openFullPage();
     close();
   };
 
@@ -144,7 +144,7 @@ export default function Panel({ close, expanded, toggleExpand }: SidePanelProps)
           <SlidersHorizontal size={20} aria-hidden/>
         </button>
         <button type="button" className="cp-icon" aria-label={t("copilot.tools.openFull")} title={t("copilot.tools.openFull")} onClick={openFullCopilot}>
-          <ExternalLink size={20} aria-hidden/>
+          <Maximize size={20} aria-hidden/>
         </button>
       </div>}
       {toggleExpand && (view !== "conversation" || expanded) && <button
@@ -155,7 +155,7 @@ export default function Panel({ close, expanded, toggleExpand }: SidePanelProps)
         aria-pressed={Boolean(expanded)}
         onClick={toggleExpand}
       >
-        {expanded ? <Fit size={20} aria-hidden/> : <Maximize size={20} aria-hidden/>}
+        {expanded ? <Minimize size={20} aria-hidden/> : <Maximize size={20} aria-hidden/>}
       </button>}
       <button type="button" className="cp-icon" aria-label={t("copilot.close")} title={t("copilot.close")} onClick={close}><X size={20} aria-hidden/></button>
     </header>
