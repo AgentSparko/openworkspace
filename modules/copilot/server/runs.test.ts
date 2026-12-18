@@ -32,6 +32,8 @@ import type { Profiles } from "./profile.ts";
 import { createAgents } from "./workspace-agent.ts";
 import { createPolicy, policySettings } from "./policy.ts";
 import { createRuns, talksWithItsPerson } from "./runs.ts";
+import { addressReview } from "./mail-review.ts";
+import type { StoredRun } from "./repository.ts";
 import { situation } from "./prompt.ts";
 import { ADMIN_CONTEXT_PROVIDER } from "@open-workspace/core/surface";
 import { serverSkills } from "@open-workspace/server-core/server-skills";
@@ -1078,6 +1080,158 @@ test("a run reads its prompt's times in a frame fixed at its start; an ambiguous
     ["Asia/Tokyo", { timeZone: "task", week: "settings", language: "task" }, { kind: "date", date: "2026-12-02" }]);
   assert.match(systems.at(-1)!, /Answer in the language de-DE: this task asked for it\./);
   runs.close();
+});
+
+test("BP25: planned saves and reads retain each reviewed version across a clarification", () => {
+  const step = (capability: string): StoredRun["steps"][number] => ({
+    call: capability, capability, effect: "none", outcome: "done", at: 1, target: false, title: capability,
+  });
+  const view = (groupId: string, version: string) => ({ groupId, address: groupId + "@example.test", version, own: {} });
+  const first = addressReview([]);
+  const reads = ["west", "east"].map(group => {
+    const read = step("mail.external.get");
+    first.record(read, read.capability, view(group, "0"));
+    return read;
+  });
+  const proposal = { state: "done" as const, steps: reads };
+  const approved = addressReview([proposal]);
+  const plan = step("ask_for_plan");
+  for (const group of ["west", "east"]) {
+    approved.record(plan, "mail.external.set", view(group, "1"));
+    const result = approved.record(plan, "mail.external.get", view(group, "1"));
+    assert.ok(!Object.hasOwn(result as object, "reviewConflict"));
+  }
+  const next = addressReview([proposal, { state: "done", steps: [plan] }, { state: "done", steps: [] }]);
+  for (const group of ["west", "east"]) {
+    const read = step("mail.external.get");
+    assert.ok(!Object.hasOwn(next.record(read, read.capability, view(group, "1")) as object, "reviewConflict"));
+    assert.ok(Object.hasOwn(next.record(read, read.capability, view(group, "2")) as object, "reviewConflict"));
+  }
+  plan.outcome = "failed";
+  const partial = addressReview([proposal, { state: "done", steps: [plan] }]);
+  const read = step("mail.external.get");
+  assert.ok(!Object.hasOwn(partial.record(read, read.capability, view("east", "1")) as object, "reviewConflict"));
+});
+
+test("BP25: a concurrent address edit stops the current turn before approval, then permits a freshly confirmed proposal", async t => {
+  const repository = memoryCopilot();
+  const entries = [catalogTool("mail.external.get", "mail"), catalogTool("mail.external.set", "mail", "command")];
+  const capabilities = registry(entries);
+  const address = "help@example.test";
+  const owner: ExecutionContext = { ...ada, role: "owner" };
+  let version = "0";
+  let writes = 0;
+  const results: { text: string; isError: boolean }[] = [];
+  capabilities.execute = async id => {
+    if (id === "mail.external.set") { writes++; version = "2"; }
+    return { groupId: "help", address, version, own: version === "0" ? {} : { outbound: false } };
+  };
+  const runs = createRuns({
+    repository, registry: capabilities, contexts, profiles, settings,
+    provider: {
+      ...scripted(async () => ({ answer: "", state: "done" })),
+      start(task, tools, hooks) {
+        const call = async (capability: string, input: Record<string, unknown>) => {
+          const tool = tools.find(tool => tool.capability === capability)!;
+          const call = "step-" + results.length;
+          hooks.event({ type: "tool.started", call, tool, input });
+          const answer = await tool.execute(call, input, AbortSignal.timeout(5_000));
+          results.push(answer);
+          hooks.event({ type: "tool.ended", call, tool, isError: answer.isError, text: answer.text });
+        };
+        const done = (async () => {
+          const input = { scope: "address", id: "help", version, expectedAddress: address, options: { active: true }, outbound: false };
+          if (task.prompt === "Confirm") await call("mail.external.set", input);
+          await call("mail.external.get", { scope: "address", id: address });
+          if (task.prompt !== "Preview") {
+            await call("mail.external.set", { ...input, outbound: undefined });
+            await call("mail.external.set", input);
+          }
+          return { state: "done" as const, answer: "Reviewed." };
+        })();
+        return { done, steer() {}, abort() {} };
+      },
+    },
+  });
+  t.after(() => runs.close());
+  const turn = async (prompt: string) => {
+    const run = await runs.start({ prompt, session: "mail-review-session" }, owner);
+    for await (const _event of runs.follow(run.id, 0, owner, AbortSignal.timeout(10_000))) { /* finish */ }
+    assert.ok(!(await runs.read(run.id, owner)).steps.some(step => "addressReviews" in step));
+  };
+  await turn("Preview");
+  assert.match(JSON.parse(results[0].text).preserveOutbound, /Omit both/);
+  version = "1";
+  await turn("Confirm");
+  assert.equal(writes, 0);
+  assert.match(results[1].text, /mail_external_get/);
+  assert.match(results[2].text, /reviewConflict/);
+  assert.match(results[4].text, /conflict/);
+  await turn("Confirm again");
+  assert.match(JSON.parse(results[5].text).preserveOutbound, /outbound: false/);
+  assert.match(results[6].text, /own.outbound/);
+  assert.equal(results[7].isError, false);
+  assert.deepEqual(JSON.parse(results[7].text).verify, { tool: "mail_external_get", input: { scope: "address", id: "help" } });
+  assert.equal(writes, 1);
+});
+
+test("BP25: group mail administration discovers the authorized guide and policy reads in a crowded catalog", async t => {
+  const skills = serverSkills("1.0.0");
+  skills.add("mail", new URL("../../mail/skills/", import.meta.url));
+  const entries = [
+    catalogTool("workspace.skills.get", "workspace"),
+    catalogTool("organization.group.members.expanded", "organization"),
+    { ...catalogTool("mail.external.get", "mail"), administrative: true },
+    { ...catalogTool("mail.external.set", "mail", "command"), administrative: true },
+    ...Array.from({ length: 20 }, (_, i) => catalogTool("mail.message.read" + i, "mail")),
+  ];
+  const provider = scripted(async () => ({ state: "done", answer: "Done." }));
+  const offered: { system: string; names: string[]; available: string[] }[] = [];
+  const runs = createRuns({
+    repository: memoryCopilot(), registry: registry(entries), contexts, profiles, settings, serverSkills: skills,
+    provider: {
+      ...provider, toolDiscovery: true,
+      start(task, tools, hooks) {
+        offered.push({ system: task.system, names: task.initialTools ?? [], available: tools.map(tool => tool.name) });
+        return provider.start(task, tools, hooks);
+      },
+    },
+  });
+  t.after(() => runs.close());
+  async function ask(prompt: string, caller: ExecutionContext) {
+    const run = await runs.start({ prompt }, caller);
+    for await (const _event of runs.follow(run.id, 0, caller, AbortSignal.timeout(10_000))) { /* to its end */ }
+    return offered.pop()!;
+  }
+  const owner: ExecutionContext = { ...grace, role: "owner" };
+  for (const prompt of ["帮忙配置群组邮箱 support@example.test，先核对收发权限和涉及的人。", "Review external delivery for our distribution list."]) {
+    const { system, names } = await ask(prompt, owner);
+    assert.match(system, /admin-group-mail/);
+    assert.doesNotMatch(system, /Never change members' mailboxes/);
+    for (const name of ["workspace_skills_get", "mail_external_get"]) assert.ok(names.includes(name), name);
+    assert.equal(names.includes("organization_group_members_expanded"), !prompt.includes("@"));
+    assert.ok(!names.includes("organization_group_get"), "a runbook cannot add a missing capability");
+    assert.ok(!names.some(name => name.startsWith("mail_message_read")));
+  }
+  for (const prompt of [
+    "Configure our group mailbox. Show the plan first.", "请配置群邮箱，先给我方案，等我确认。",
+    "@admin-group-mail Review external mail for Group address (help@example.test). Explain who can send and receive, where replies go and which rules apply. Show any proposed changes first. Do not change settings or send email.",
+    "@admin-group-mail 请检查群组邮箱（help@example.test）的外部邮件权限，说明谁可以收发、回复会发给谁、规则来自哪里。先列出建议，暂不改设置，也不要发送邮件。",
+    "@admin-group-mail Review external mail for Organization. Do not change settings or send email.",
+  ]) {
+    const { available } = await ask(prompt, owner);
+    assert.ok(available.includes("mail_external_get"));
+    assert.ok(!available.includes("mail_external_set"));
+    assert.ok(!available.includes("ask_for_plan"));
+  }
+  assert.ok((await ask("Confirmed. Apply the group mailbox settings.", owner)).available.includes("mail_external_set"));
+  assert.ok((await ask("确认启用群邮箱，但不要修改个人邮箱。", owner)).available.includes("mail_external_set"));
+  const member = await ask("请把群邮箱的外部收信改为所有人。", ada);
+  assert.doesNotMatch(member.system, /admin-group-mail/);
+  assert.match(member.system, /workspace administrator/);
+  assert.ok(!member.names.includes("mail_external_set"));
+  assert.doesNotMatch((await ask("Send an email to my distribution list.", owner)).system, /admin-group-mail/);
+  assert.doesNotMatch((await ask("查找群组邮箱上周的邮件。", owner)).system, /admin-group-mail/);
 });
 
 test("an administrator's agent is offered the runbooks for administration and reads one that fits; a member's is never told of them (X9)", async () => {
