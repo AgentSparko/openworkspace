@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page, type Request, type WebSocket } f
 import { LIVE_ROUTE, readLiveClientMessage } from "../platform/core/src/live.ts";
 import { createTimeService, instant } from "../platform/intl/src/time.ts";
 import { api, call, closeAccounts, make, PAGE, prepareAccounts, remove, signInAs, visit, workIn } from "./support/accounts";
+import { loadAdminConversation } from "./support/admin";
 import { clearAttention, openProduct } from "./support/workspace";
 
 /*
@@ -2111,8 +2112,14 @@ test("CAT-42: Admin shows the message server and the conversations with their me
   await call(ada, "chat.message.send", { conversation: room.id, text: secret });
   await visit(hedy, "#/admin/p/chat.overview");
   await expect(hedy.getByRole("heading", { name: "Chat", exact: true })).toBeVisible();
+  await hedy.getByRole("tab", { name: "Chat service" }).click();
   await expect(hedy.getByText("Running")).toBeVisible();
-  await expect(hedy.getByRole("table", { name: "Conversations" }).getByRole("row", { name: new RegExp(room.name) })).toBeVisible();
+  await hedy.getByRole("tab", { name: "Conversations" }).click();
+  const row = hedy.getByRole("table", { name: "Conversations" }).getByRole("row", { name: new RegExp(room.name) });
+  await loadAdminConversation(hedy, row);
+  await expect(row).toBeVisible();
+  await row.getByText("View members").click();
+  await expect(row).toContainText("Grace Hopper");
   await expect(hedy.getByText(secret)).toHaveCount(0);
 });
 

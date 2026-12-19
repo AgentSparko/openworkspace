@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { api, call, closeAccounts, make, prepareAccounts, remove, visit } from "./support/accounts";
+import { loadAdminConversation } from "./support/admin";
 
 /*
  * The conversation with oneself (BRG-012) and the recipient picker every app shares (BRG-011), as people see them in
@@ -310,7 +311,7 @@ test("BRG-010 and BRG-015: forward one private message with a note, preview it a
 test("BRG-035: an administrator saves forward size and target policy independently on a phone", async ({}, info) => {
   const [hedy] = accounts;
   await hedy.setViewportSize({ width: 390, height: 844 });
-  await visit(hedy, "#/admin/p/chat.overview");
+  await visit(hedy, "#/admin/p/chat.settings/connections");
   const policy = hedy.getByRole("region", { name: "Forwarding file copies" });
   const all = policy.getByRole("checkbox", { name: "All targets that accept file copies" });
   const limit = policy.getByRole("spinbutton", { name: "Maximum bytes per file (0 for links only)" });
@@ -329,7 +330,7 @@ test("BRG-035: an administrator saves forward size and target policy independent
     await clickSave("Save file size limit");
     await expect(all).toBeChecked({ checked: !originalAll });
     await clickSave("Save allowed targets");
-    await visit(hedy, "#/admin/p/chat.overview");
+    await visit(hedy, "#/admin/p/chat.settings/connections");
     await expect(limit).toHaveValue("65536");
     await expect(all).toBeChecked({ checked: !originalAll });
     const bounds = await policy.boundingBox();
@@ -383,17 +384,20 @@ test("BAT-05: space managers set a standing destination, members see it and an a
   await box.fill(text); await box.press("Enter");
   await expect.poll(async () => (await call<{ messages: Message[] }>(member, "chat.message.list", { conversation: destination.id })).messages.filter(post => post.text === text).length).toBe(1);
   const department = await call<{ id: string }>(admin, "organization.group.save", { name: name + " department" });
-  await visit(admin, "#/admin/p/chat.overview");
+  await visit(admin, "#/admin/p/chat.settings/connections");
   const binding = admin.getByRole("group", { name: "Conversation department", exact: true });
   const sourcePicker = binding.getByRole("combobox", { name: "Group conversation or space" });
   const departmentPicker = binding.getByRole("combobox", { name: "Department", exact: true });
-  const storedDepartment = async () => (await call<{ id: string; department?: string }[]>(admin, "chat.admin.conversation.list", {})).find(room => room.id === source.id)?.department;
+  const storedDepartment = async () => (await call<{ department?: string }[]>(admin, "chat.admin.conversation.list", { conversation: source.id, summary: true }))[0]?.department;
+  const sourceOption = sourcePicker.locator(`option[value="${source.id}"]`);
   try {
+    await loadAdminConversation(admin, sourceOption);
     await sourcePicker.selectOption(source.id);
     await expect(departmentPicker).toHaveValue("");
     await departmentPicker.selectOption(department.id);
     await expect.poll(storedDepartment).toBe(department.id);
     await admin.reload();
+    await loadAdminConversation(admin, sourceOption);
     await sourcePicker.selectOption(source.id);
     await expect(departmentPicker).toHaveValue(department.id);
     await info.attach("Conversation department", { body: await binding.screenshot(), contentType: "image/png" });
@@ -410,6 +414,7 @@ test("BAT-05: space managers set a standing destination, members see it and an a
   const routes = admin.getByRole("group", { name: "Allowed destinations", exact: true });
   await routes.getByRole("checkbox", { name: "Any target its own audience allows" }).uncheck();
   const sources = routes.getByRole("combobox", { name: "Source conversation", exact: true });
+  await loadAdminConversation(admin, sources.locator(`option[value="${destination.id}"]`));
   await sources.selectOption(source.id);
   await expect(sources).toHaveValue(source.id);
   await expect(sources.locator("option").filter({ hasText: destination.name })).toHaveCount(1);
