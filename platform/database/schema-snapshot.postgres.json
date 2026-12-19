@@ -1,7 +1,7 @@
 {
   "engine": "postgres",
-  "lastMigrationId": 870,
-  "migrationCount": 368,
+  "lastMigrationId": 873,
+  "migrationCount": 371,
   "migrations": {
     "1": {
       "name": "files",
@@ -1474,9 +1474,21 @@
     "870": {
       "name": "per-resource comment and edit notification subscriptions",
       "sha256": "05875bcca2253904b5677515aa1de66a30b29ce7247c93f8d235833c7bb6b4b7"
+    },
+    "871": {
+      "name": "department ownership of service accounts",
+      "sha256": "b0fe411e03da5b4a931c9ecc4485e38f5642eceae18af44105cb870c2a28d8c4"
+    },
+    "872": {
+      "name": "organization business heads independent of administrative access",
+      "sha256": "1a3830b1c969843cab99269b670cdfcacf6091fa757609e0803237087083b2f4"
+    },
+    "873": {
+      "name": "chat: separate room ownership from creation",
+      "sha256": "a62016067402eb65d7d6fd51c6cb4c5e0db331ba6d0a33be8897b23e969541eb"
     }
   },
-  "migrationsHash": "d9821fb1bfff1aa2b60ea354ea6958625ff7e2bf8a4dae8c755a9d92c92e9e5c",
+  "migrationsHash": "96d7de186d976ef9a90ab55a4c419fe23d29a891eb55d69187175ff837cbe5b1",
   "schemaVersion": 1,
   "tables": {
     "account_links": {
@@ -11347,6 +11359,13 @@
           "default": null,
           "generated": false,
           "notNull": true,
+          "primaryKey": 0,
+          "type": "text"
+        },
+        "owner_id": {
+          "default": null,
+          "generated": false,
+          "notNull": false,
           "primaryKey": 0,
           "type": "text"
         },
@@ -34983,6 +35002,13 @@
     },
     "memberships": {
       "columns": {
+        "business_head_order": {
+          "default": null,
+          "generated": false,
+          "notNull": false,
+          "primaryKey": 0,
+          "type": "integer"
+        },
         "cost_center": {
           "default": null,
           "generated": false,
@@ -47940,6 +47966,13 @@
           "default": null,
           "generated": false,
           "notNull": true,
+          "primaryKey": 0,
+          "type": "text"
+        },
+        "department_id": {
+          "default": null,
+          "generated": false,
+          "notNull": false,
           "primaryKey": 0,
           "type": "text"
         },

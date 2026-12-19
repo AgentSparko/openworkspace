@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { api, call, closeAccounts, make, prepareAccounts, remove, visit } from "./support/accounts";
-import { actions, menuItem, row, saved, side, startEmpty } from "./support/workspace";
+import { actions, menuItem, row, saved, side, startEmpty, tool } from "./support/workspace";
 
 /*
  * The workspace on a phone (platform/client-core/src/formFactor.ts). Each Office editor registers Univer's mobile
@@ -158,6 +158,38 @@ test("a person can ask for the desktop arrangement on a phone", async ({ page })
   await expect(page.locator(".ph-template").first()).toBeVisible();
   await chooseLayout(page, "Mobile version");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("open-workspace:form-factor"))).toBeNull();
+});
+
+test("project switching and the account menu remain reachable in both phone layouts", async ({ page, request }) => {
+  const project = await tool(request, "projects_project_create", { title: "Customer support renewal and contract review" });
+  try {
+    await page.goto("/?pack=google#/sheet");
+    for (const layout of ["Desktop version", "Mobile version"]) {
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.getByRole("button", { name: "Active Project" }).tap();
+        await expect(page.getByTestId("shell-goal-option-" + project.id)).toBeVisible();
+        await page.keyboard.press("Escape");
+        const menu = page.getByRole("button", { name: "Main menu" });
+        const logo = page.getByRole("link", { name: "Sheets home" });
+        const search = page.getByRole("search");
+        await expect.poll(async () => {
+          const [button, mark, field] = await Promise.all([menu.boundingBox(), logo.boundingBox(), search.boundingBox()]);
+          return button && mark && field && button.x + button.width <= mark.x && mark.x + mark.width <= field.x;
+        }).toBe(true);
+        await menu.tap();
+        const drawer = page.getByRole("navigation", { name: "Main menu" });
+        await expect(drawer).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(drawer).toBeHidden();
+        await page.getByRole("button", { name: /^Account:/ }).tap({ trial: true });
+        await expect(page.getByTestId("topbar-help-button")).toBeInViewport({ ratio: 1 });
+      }
+      await chooseLayout(page, layout);
+    }
+  } finally {
+    await tool(request, "projects_project_archive", { projectId: project.id });
+  }
 });
 
 async function measure(page: Page, elements: Record<string, Locator>) {

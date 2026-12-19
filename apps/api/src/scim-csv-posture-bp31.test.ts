@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { passwordPolicyKeys, signInRequirementKeys } from "@open-workspace/core/accounts";
 import { memberCsvImportCapability, type MemberCsvImportResult } from "@open-workspace/core/csv-import";
+import type { Department } from "@open-workspace/core/departments";
 import type { Member } from "@open-workspace/core/organization";
 import {
   SCIM_CONTENT_TYPE, scimAuditActions, scimCapabilities, scimRoutes, scimSchemas, scimSettingKeys,
   type ScimTokenCreated, type ScimTokenListView,
 } from "@open-workspace/core/scim";
 import { securityPostureCapability, type SecurityPostureReport } from "@open-workspace/core/security-posture";
+import type { SharedAgents } from "@open-workspace/core/service-account";
 import { sessionSettingKeys } from "@open-workspace/core/session-control";
 import { trustedDomainSettingKeys } from "@open-workspace/core/trusted-domains";
 import { startTestPostgres } from "@open-workspace/database/testing/postgres";
@@ -91,6 +93,19 @@ async function setupWorkspace(context: TestContext, engine: (typeof engines)[num
   const bobApp = (await ws.app("Bob CLI", bob, "read write")).headers;
 
   return { ws, ada, bob, carol, adaApp, bobApp, inject, cap, mcpCall };
+}
+
+async function assignMaintainer(cap: Awaited<ReturnType<typeof setupWorkspace>>["cap"], admin: Headers) {
+  const created = await cap("identity.sharedagent.create", { name: "Helpdesk", purpose: "Support", responsible: "ada" }, admin);
+  assert.equal(created.status, 200);
+  const { id } = created.body as { id: string };
+  const assigned = await cap("identity.sharedagent.update", { id, expectedVersion: 1, addMaintainer: "bob" }, admin);
+  assert.equal(assigned.status, 200);
+  return async () => {
+    const result = await cap("identity.sharedagent.list", {}, admin);
+    assert.equal(result.status, 200);
+    return (result.body as SharedAgents).accounts.find(entry => entry.id === id)?.maintainers?.map(person => person.id);
+  };
 }
 
 for (const engine of engines) {
@@ -247,12 +262,15 @@ for (const engine of engines) {
     assert.equal(((await inject("GET", "/workspace-api/session", undefined, bob)).body as { principal: unknown }).principal !== null, true);
     assert.equal((await cap("organization.group.list", {}, bobApp)).status, 200);
 
+    const maintainers = await assignMaintainer(cap, ada);
+    assert.deepEqual(await maintainers(), ["bob"]);
     const deactivateBob = await inject("PATCH", scimRoutes.user(bobMember.userId), JSON.stringify({
       schemas: [scimSchemas.patchOp],
       Operations: [{ op: "Replace", path: "active", value: false }],
     }), scimHeaders(created.bearerToken));
     assert.equal(deactivateBob.status, 200);
     assert.equal((deactivateBob.body as { active: boolean }).active, false);
+    assert.deepEqual(await maintainers(), []);
 
     // Bob's live web session is immediately invalid (principal === null) and Bob's OAuth app token is refused (401)!
     const bobSessionAfter = await inject("GET", "/workspace-api/session", undefined, bob);
@@ -281,6 +299,21 @@ for (const engine of engines) {
     assert.equal(patchGroupRes.status, 200);
     assert.deepEqual((patchGroupRes.body as { members: { value: string }[] }).members.map((m) => m.value), [adaMember.userId]);
 
+    // Replacing a roster must preserve a retained owner's role. Neither SCIM
+    // operation may leave an owned group without an active owner.
+    assert.equal((await cap("organization.group.member.role.set", { id: groupId, userId: adaMember.userId, role: "owner" }, ada)).status, 200);
+    const replace = (ids: string[]) => inject("PATCH", scimRoutes.group(groupId), JSON.stringify({
+      schemas: [scimSchemas.patchOp],
+      Operations: [{ op: "replace", path: "members", value: ids.map(value => ({ value })) }],
+    }), scimHeaders(created.bearerToken));
+    assert.equal((await replace([adaMember.userId, danaId])).status, 200);
+    assert.equal((await replace([danaId])).status, 409);
+    const replaceAll = await inject("PUT", scimRoutes.group(groupId), JSON.stringify({
+      schemas: [scimSchemas.group], displayName: "Platform Team", members: [{ value: danaId }],
+    }), scimHeaders(created.bearerToken));
+    assert.equal(replaceAll.status, 409);
+    const roster = (await cap("organization.group.members", { id: groupId }, ada)).body as { id: string; role: string }[];
+    assert.equal(roster.find(entry => entry.id === adaMember.userId)?.role, "owner");
     const delGroupRes = await inject("DELETE", scimRoutes.group(groupId), undefined, { authorization: `Bearer ${created.bearerToken}` });
     assert.equal(delGroupRes.status, 204);
 
@@ -309,7 +342,7 @@ for (const engine of engines) {
   });
 
   test(`BP31 Bulk CSV import dry-run, formula safety, apply & Security posture over HTTP/MCP on ${label}`, { skip: needsPostgres(engine) }, async (context) => {
-    const { ada, bob, adaApp, bobApp, inject, cap, mcpCall } = await setupWorkspace(context, engine);
+    const { ws, ada, bob, adaApp, bobApp, inject, cap, mcpCall } = await setupWorkspace(context, engine);
 
     // 1. Non-admin is refused on CSV import and Security posture.
     assert.equal((await cap(memberCsvImportCapability.id, { csv: "email,name\na@b.com,A", dryRun: true }, bob)).status, 403);
@@ -329,6 +362,7 @@ for (const engine of engines) {
     ].join("\n");
 
     // 2. Dry-run preview returns exact creates/updates/suspends/errors WITHOUT mutating DB.
+    const maintainers = await assignMaintainer(cap, ada);
     const dryRes = await cap(memberCsvImportCapability.id, { csv: csvPayload, dryRun: true }, ada);
     assert.equal(dryRes.status, 200);
     const dry = dryRes.body as MemberCsvImportResult;
@@ -349,6 +383,7 @@ for (const engine of engines) {
     // Verify DB was NOT modified by dryRun!
     const membersAfterDry = (await cap("organization.member.list", {}, ada)).body as Member[];
     assert.equal(membersAfterDry.length, beforeMembers.length);
+    assert.deepEqual(await maintainers(), ["bob"]);
 
     // 3. Apply bulk CSV import over MCP.
     const applyMcp = await mcpCall(memberCsvImportCapability.id, { csv: csvPayload, dryRun: false }, adaApp);
@@ -366,9 +401,38 @@ for (const engine of engines) {
     assert.ok(eve && eve.title === "Security Lead" && eve.employeeId === "E-201" && eve.costCenter === "CC-SEC");
     assert.ok(frank && frank.managerId === eve.userId, "Second-pass manager_email resolution links Frank to Eve");
     assert.equal(bobAfter?.state, "suspended");
+    assert.deepEqual(await maintainers(), []);
     // Suspending Bob via CSV also revoked Bob's active session & app token!
     assert.equal((await cap("organization.group.list", {}, bobApp)).status, 401);
     assert.equal(((await inject("GET", "/workspace-api/session", undefined, bob)).body as { principal: unknown }).principal, null);
+
+    // Changing role alone must refresh the primary, secondary and ancestor group grants.
+    const directory = await cap("organization.department.list", {}, ada);
+    assert.equal(directory.status, 200);
+    const { departments } = directory.body as { departments: Department[] };
+    const primary = departments.find(dept => dept.name === "AppSec");
+    const parent = departments.find(dept => dept.id === primary?.parentId);
+    assert.ok(primary && parent);
+    const created = await cap("organization.department.create", { name: "Compliance" }, ada);
+    assert.equal(created.status, 200);
+    const secondary = created.body as Department;
+    assert.equal((await cap("organization.member.departments.set", {
+      userId: frank.userId, primaryDepartmentId: primary.id, secondaryDepartmentIds: [secondary.id],
+    }, ada)).status, 200);
+    const checkRoster = async (expected: boolean) => {
+      const groups = await ws.database.organization.groupsOf("default", frank.userId);
+      for (const id of [primary.groupId, primary.directGroupId, parent.groupId, secondary.groupId, secondary.directGroupId]) {
+        assert.ok(id);
+        assert.equal(groups.includes(id), expected, id);
+      }
+    };
+    await checkRoster(true);
+    for (const role of ["guest", "member"]) {
+      const changed = await cap(memberCsvImportCapability.id, { csv: `email,role\nfrank@acme.example,${role}`, dryRun: false }, ada);
+      assert.equal(changed.status, 200);
+      assert.equal((changed.body as MemberCsvImportResult).errors, 0);
+      await checkRoster(role === "member");
+    }
 
     // 4. Security posture evaluation over HTTP and MCP, and live score improvement after hardening!
     const basePostureRes = await cap(securityPostureCapability.id, {}, ada);

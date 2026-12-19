@@ -105,7 +105,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     assert.deepEqual(await ids(), ["other", "owner"]);
     const department = await call<Department>(departmentCapabilities.create.id, { name: "Engineering", code: "ENG", headIds: ["owner"] });
     await call(departmentCapabilities.setMemberDepartments.id, { userId: "owner", primaryDepartmentId: department.id });
-    const reserved = await call<Department>(departmentCapabilities.setChatSpace.id, { id: department.id, enabled: true });
+    const reserved = await call<Department>(departmentCapabilities.setChatSpace.id, { id: department.id, enabled: true, ownerId: "owner" });
     assert.ok(reserved.chatSpaceId);
     assert.equal((await ws.capability("chat.spacegroup.list", { groupId: department.groupId }, owner)).status, 403);
     assert.equal((await ws.capability("chat.spacegroup.preview", { ...plan, conversation: reserved.chatSpaceId }, owner)).status, 403);
@@ -255,6 +255,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
     const shifted = await call<{ id: string; role: string }[]>("chat.member.list", exclusive, lead);
     assert.deepEqual(shifted.map(m => [m.id, m.role]), [["lead", "manager"]]);
     assert.equal((await ws.capability("chat.member.list", exclusive, owner)).status, 404);
+
+    // Formal departure hands off ownership. Rehiring never restores the former owner's memberships.
+    const departing = await ws.person("leaving", "member");
+    const handovers = [];
+    for (const kind of ["group", "space"] as const) {
+      const room = await call<{ id: string }>("chat.conversation.create", {
+        kind, ...(kind === "space" && { name: "Handover" }), people: ["lead", "reader"],
+      }, departing);
+      await call("chat.member.update", { conversation: room.id, user: "reader", role: "manager" }, departing);
+      handovers.push(room.id);
+    }
+    await call("organization.member.offboard", { userId: "leaving" });
+    await dispatch();
+    for (const id of handovers) {
+      const members = await call<{ id: string; isOwner?: boolean }[]>("chat.member.list", { conversation: id }, reader);
+      assert.deepEqual(members.filter(member => member.isOwner).map(member => member.id), ["reader"]);
+      assert.equal(members.some(member => member.id === "leaving"), false);
+    }
+    await call("organization.member.rehire", { userId: "leaving", role: "member" });
+    await dispatch();
+    const rehired = await ws.person("leaving", "member");
+    for (const id of handovers) {
+      assert.equal((await ws.capability("chat.conversation.get", { conversation: id }, rehired)).status, 404);
+    }
 
     await call("chat.policy.update", { externalSpaces: "anyone" });
     const external = await call<{ id: string }>("chat.conversation.create", { kind: "space", name: "Partners", allowsGuests: true, people: [] });

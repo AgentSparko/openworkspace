@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ExecutionContext } from "@open-workspace/core/context";
+import type { Member } from "@open-workspace/core/organization";
 import { ancestorIdsOf, formatDepartmentPath, isDescendantPath, type Department } from "@open-workspace/core/departments";
 import type { AuditRepository } from "@open-workspace/server-core/audit";
 import type { DepartmentChatSpaces } from "@open-workspace/server-core/chat-posts";
@@ -95,6 +96,20 @@ export async function auditDepartmentGroupSync(
   }
 }
 
+/** The roster changes when someone becomes or stops being a guest, even if their account stays active. */
+export function onDepartmentRoster(member: Pick<Member, "state" | "role">) {
+  return member.state === "active" && member.role !== "guest";
+}
+
+/** Import and group synchronization share the roster of the current membership transaction. */
+export async function departmentRoster(store: OrganizationRepository, workspace: string) {
+  // The transaction has one connection. Finish each query before starting the next.
+  const allDepartments = await store.departments(workspace, { includeArchived: true });
+  const allMembers = await store.members(workspace);
+  const memberDeptMap = await store.allMemberDepartments(workspace);
+  return { allDepartments, allMembers, memberDeptMap };
+}
+
 /**
  * Synchronizes automatic system-managed department groups (`includeDescendants: true` and `false`) for the given
  * departments (or all active departments when `departmentIds` is omitted). Must run inside the organization write
@@ -107,13 +122,9 @@ export async function syncDepartmentGroups(
   now: number = Date.now(),
 ): Promise<SyncedDepartmentGroup[]> {
   const synced: SyncedDepartmentGroup[] = [];
-  const [allDepartments, allMembers, memberDeptMap] = await Promise.all([
-    store.departments(workspace, { includeArchived: true }),
-    store.members(workspace),
-    store.allMemberDepartments(workspace),
-  ]);
+  const { allDepartments, allMembers, memberDeptMap } = await departmentRoster(store, workspace);
   const activeMemberIds = new Set(
-    allMembers.filter((member) => member.state === "active" && member.role !== "guest").map((member) => member.userId),
+    allMembers.filter(onDepartmentRoster).map((member) => member.userId),
   );
   const displayPaths = displayPathsMap(allDepartments);
   const byId = new Map(allDepartments.map((department) => [department.id, department]));
@@ -209,7 +220,7 @@ export async function activeDepartmentMemberIds(
     store.members(workspace),
   ]);
   const activeIds = new Set(
-    allOrgMembers.filter((member) => member.state === "active" && member.role !== "guest").map((member) => member.userId),
+    allOrgMembers.filter(onDepartmentRoster).map((member) => member.userId),
   );
   return [...new Set(members.map((entry) => entry.memberId).filter((id) => activeIds.has(id)))].sort();
 }
@@ -251,15 +262,12 @@ export async function syncLinkedChatSpaces(options: {
   for (const dept of toSync) {
     try {
       const includeDescendants = dept.chatSpaceIncludeDescendants !== false;
-      const [memberIds, heads] = await Promise.all([
-        activeDepartmentMemberIds(options.repository, workspace, dept.id, includeDescendants),
-        options.repository.departmentHeads(workspace, dept.id),
-      ]);
+      // Roster refreshes must not undo the owner's decision to revoke a manager.
+      const memberIds = await activeDepartmentMemberIds(options.repository, workspace, dept.id, includeDescendants);
       await port.syncMembers(options.context, {
         spaceId: dept.chatSpaceId!,
         name: dept.name,
         memberIds,
-        managerIds: heads.map((head) => head.memberId),
       });
     } catch (error) {
       options.log?.(error);
