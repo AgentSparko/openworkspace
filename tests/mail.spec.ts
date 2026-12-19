@@ -413,7 +413,7 @@ test("MAT-02, MAT-04, MAT-15: a shared mailbox opened from the avatar menu, repl
     });
     try {
       await grace.getByRole("navigation", { name: "Mail folders" }).getByRole("link", { name: "Sent" }).click();
-      await expect(grace.getByRole("main").getByText("Loading…", { exact: true })).toBeVisible();
+      await expect(grace.getByRole("main").getByRole("progressbar", { name: "Loading…" })).toBeVisible();
       await expect(inbox).toHaveCount(0);
     } finally {
       loadSent.resolve();
@@ -1174,7 +1174,7 @@ test("MAT-06, MAT-07, MAT-08: a person adds an IMAP mailbox, Gmail and Microsoft
     await ada.getByRole("menu", { name: "Mailboxes" }).getByRole("menuitem", { name: "Add another mailbox" }).click();
     const share = ada.getByRole("dialog", { name: "Add a mailbox" });
     await share.getByRole("button", { name: "A mailbox Microsoft 365 shares with you" }).click();
-    await share.getByLabel("Shared mailbox").fill("board@contoso.test");
+    await share.getByRole("textbox", { name: "Shared mailbox", exact: true }).fill("board@contoso.test");
     await share.getByRole("button", { name: "Open", exact: true }).click();
     await expect(ada).toHaveURL(/#\/mail\/board%40contoso\.test\/inbox$/);
     await ada.getByRole("button", { name: "Compose" }).click();
@@ -1434,15 +1434,32 @@ test("MAT-03, MAT-15: preview attachments and act on the same inbox row with a m
     await image.focus();
     await expect(owner.locator(".ml-file-cover img")).toBeVisible();
     await image.press("Enter");
-    await expect(owner.getByRole("dialog").getByRole("img", { name: "Receipt-April.png" })).toBeVisible();
+    const preview = owner.getByRole("dialog", { name: "Receipt-April.png" });
+    await expect(preview.getByRole("img", { name: "Receipt-April.png" })).toBeVisible();
+    await expect(preview.getByRole("progressbar", { includeHidden: true })).toHaveCount(0);
     expect(reads).toBe(1);
     await owner.keyboard.press("Escape");
     await expect(image).toBeFocused();
     await owner.keyboard.press("Escape");
     await expect(owner.locator(".ml-file-cover")).toHaveCount(0);
-    await notes.press("Enter");
+    // The focused image reused its cover request. Hold an uncached attachment to exercise the waiting state.
+    const resume = Promise.withResolvers<void>();
+    await owner.route(api("capabilities/mail.attachment.get"), async route => {
+      await resume.promise;
+      await route.continue();
+    }, { times: 1 });
     const dialog = owner.getByRole("dialog", { name: /Approval-for-the-quarter/ });
+    const loading = dialog.getByRole("progressbar");
+    try {
+      await notes.press("Enter");
+      await expect(loading).toBeVisible();
+      const stage = await dialog.locator(".ml-file-stage").boundingBox();
+      expect(await loading.boundingBox()).toEqual({ ...stage, height: 3 });
+      await expect(dialog.getByText("Loading…")).toHaveCount(0);
+      await testInfo.attach("Attachment loading", { body: await owner.screenshot(), contentType: "image/png" });
+    } finally { resume.resolve(); }
     await expect(dialog).toContainText(note);
+    await expect(loading).toHaveCount(0);
     await owner.keyboard.press("Escape");
     await expect(notes).toBeFocused();
     await expect(row).toHaveClass(/unread/);
@@ -1632,7 +1649,7 @@ for (const pack of ["google", "slack"]) {
         }, { times: 1 });
         try {
           await link(name).click();
-          await expect(panel.getByRole("status").first()).toBeVisible();
+          await expect(panel.getByRole("progressbar").first()).toBeVisible();
           await expect(rail).toBeVisible();
           const left = (await panel.boundingBox())!.x;
           release.resolve();
