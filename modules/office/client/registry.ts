@@ -13,6 +13,7 @@ import { watchCommentMenus } from "./comment-menus";
 import { readComparisonTarget, watchOfficeLinkTarget } from "./link-target";
 import { comparisonOf } from "./compare";
 import { agentApp } from "./agent-page";
+import "./review.css";
 
 // Only the live editor consumes review links. Previews also mount editors, including the merge preview itself.
 function ComparisonLink({ file, openDialog }: Parameters<NonNullable<EditorSession["overlay"]>>[0]) {
@@ -102,6 +103,16 @@ export async function load(kind: OfficeKind): Promise<EditorModule> {
     ...(comparisonOf(kind) ? { compare: comparisonOf(kind) } : {}),
     async mount(container, file, data, options) {
       const session: EditorSession = await product.mount(container, file, data, options);
+      if (options.readOnly && options.review) {
+        container.dataset.officeReview = kind;
+        session.commands.setContext(DISABLE_AUTO_FOCUS_KEY, true);
+        const fit = session.fitPreview;
+        session.fitPreview = () => {
+          // Plugins may still be loading after the SDK has created the first canvas.
+          if (!container.firstElementChild || container.querySelector('[data-u-comp="workbench-skeleton-toolbar"]')) return false;
+          return fit?.() ?? true;
+        };
+      }
       // In development the Facade is reachable from the console, so a result can be read back from the model.
       if (import.meta.env.DEV) Object.assign(window, { univerAPI: session.api, univerCommands: session.commands });
       const grown = new Set<() => void>();

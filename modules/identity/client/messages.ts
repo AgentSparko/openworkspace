@@ -1,5 +1,9 @@
 // The identity module's Admin page in English, its source (ICU MessageFormat).
 export default {
+  "identity.request.file.confirmDecline": "Confirm decline",
+  "identity.request.file.confirmApprove": "Confirm approval",
+  "identity.request.file.declineTitle": "Decline this request?",
+  "identity.request.file.approveTitle": "Approve this request?",
   "identity.admin.identity.sharedagents.name": "Shared agents",
   "identity.shared.warm": "Warm",
   "identity.shared.title": "Shared agents",
@@ -541,6 +545,12 @@ export default {
   "identity.request.site.group": "Group {id}",
   "identity.request.site.inherited": "People with inherited access",
   "identity.request.site.restricted": "Restricted access",
+  "identity.request.file.review": "File approval",
+  "identity.request.file.title": "{who} asks you to review a file",
+  "identity.request.file.version": "Version",
+  "identity.request.file.due": "Review due",
+  "identity.request.file.approve": "Approve version",
+  "identity.request.file.effect": "Your decision applies to this version. The file locks when all required approvals are in.",
   "identity.request.fact.targetVersion": "Version it changes",
   "identity.request.fact.rule": "Rule",
   "identity.request.fact.ruleLevel": "{rule}, set by {level, select, deployment {the deployment} organization {the organization} group {a group} person {you} other {default}}",
