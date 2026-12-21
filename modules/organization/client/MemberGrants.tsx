@@ -8,7 +8,7 @@ import { adminPrivilegeIds, type AdminRoleAssignment, type AdminPrivilegeDefinit
 import { delegatableAdminPrivileges, DEFAULT_DEPARTMENT_ADMIN_ROLE, type AdminScope, type Department } from "@open-workspace/core/departments";
 import type { Member } from "@open-workspace/core/organization";
 import { useHandover } from "./FormerMembers";
-import { adminRoleText, useDate, useReader, useRoleName } from "./shared";
+import { adminRoleText, privilegeName, useDate, useReader, useRoleName } from "./shared";
 import "./member-grants.css";
 
 const base = "#/admin/p/console.roles";
@@ -60,8 +60,11 @@ export function MemberGrants({ member, members, assignments, scopes, revision, d
   const names = new Map(members.map(person => [person.userId, person.name]));
   const canReview = reader.holds(adminPrivilegeIds.authorizationReviewRead) && active;
   const loading = !assignments || !scopes || loadingHandover;
-  const privilege = (id: string) => delegatableAdminPrivileges.some(value => value === id)
-    ? t(`organization.adminscopes.priv.${id}`) : catalog.get(id)?.name ?? id;
+  const privilege = (id: string) => {
+    if (delegatableAdminPrivileges.some(value => value === id)) return t(`organization.adminscopes.priv.${id}`);
+    const definition = catalog.get(id);
+    return definition ? privilegeName(definition) : id;
+  };
   return <section className="og-grants" aria-label={t("organization.grants.title")}>
     <div className="og-grant-profile">
       <Avatar size={48} user={{ id: member.userId, name: member.name, picture: member.picture }}/>

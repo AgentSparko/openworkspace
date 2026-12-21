@@ -7,7 +7,7 @@ import { CapabilityRefusal, callCapability as capability } from "@open-workspace
 import { translateText, useLocale, useT } from "@open-workspace/client-core/i18n";
 import { Button } from "@open-workspace/client-core/ui/Button";
 import { errorText, Modal } from "@open-workspace/client-core/shell";
-import { isPrebuiltAdminRoleId } from "@open-workspace/core/admin-roles";
+import { isPrebuiltAdminRoleId, type AdminPrivilegeDefinition } from "@open-workspace/core/admin-roles";
 import type { AdminPrivilegeId } from "@open-workspace/core/admin-privileges";
 import { administers, type Member, type WorkspaceRole } from "@open-workspace/core/organization";
 import "./organization.css";
@@ -18,6 +18,10 @@ export { capability };
 export function adminRoleText(id: string, text: string = id, part: "name" | "description" = "name") {
   if (!isPrebuiltAdminRoleId(id)) return text;
   return translateText(`organization.admin.role.${id.slice("prebuilt:".length)}.${part}`, text);
+}
+
+export function privilegeName(privilege: AdminPrivilegeDefinition) {
+  return translateText(`organization.admin.privilege.${privilege.id}.name`, privilege.name ?? privilege.id);
 }
 
 export function HeadsDialog({ title, lead, headIds, members, onClose, save }: {

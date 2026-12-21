@@ -133,7 +133,7 @@ function Review({ group, person }: { group: string; person: string }) {
     if (subjectKind === "department") {
       return activeDepartments.map((d) => ({ id: d.id, label: d.displayPath ?? d.name }));
     }
-    return adminRoleList.map((r) => ({ id: r.id, label: r.name }));
+    return adminRoleList.map((r) => ({ id: r.id, label: adminRoleText(r.id, r.name) }));
   }, [subjectKind, groups.answer, orgRoles.answer, activeDepartments, adminRoleList, t]);
 
   const runPersonReview = async (offset = 0) => {

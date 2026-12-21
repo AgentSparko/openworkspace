@@ -28,7 +28,7 @@ import {
   type Department,
 } from "@open-workspace/core/departments";
 import { workspaceRoles, type Group, type Member } from "@open-workspace/core/organization";
-import { adminRoleText, capability, Failure, FormDialog, Heading, useAnswer, useReader, useRefusal, useRoleName } from "./shared";
+import { adminRoleText, capability, Failure, FormDialog, Heading, privilegeName, useAnswer, useReader, useRefusal, useRoleName } from "./shared";
 import { MemberGrants, MemberSelector } from "./MemberGrants";
 
 /**
@@ -93,8 +93,9 @@ function RoleDirectory({ route, delegatedScopes, roleAssignments }: AdminPagePro
   );
   const privileges = useMemo(() => (privilegesCatalog.answer?.privileges ?? []).map(privilege => ({
     ...privilege,
-    name: translateText(`organization.admin.privilege.${privilege.id}.name`, privilege.name ?? privilege.id),
+    name: privilegeName(privilege),
     description: translateText(`organization.admin.privilege.${privilege.id}.description`, privilege.description),
+    registryText: [privilege.name, privilege.description].join(" "),
   })), [privilegesCatalog.answer, t]);
   const privilegeById = useMemo(() => new Map(privileges.map(privilege => [privilege.id, privilege])), [privileges]);
   const holders = (role: string) => (members.answer ?? []).filter((member) => member.role === role && member.state === "active");
@@ -444,7 +445,7 @@ function RoleDirectory({ route, delegatedScopes, roleAssignments }: AdminPagePro
 
 function CustomRoleDialog({ role, privileges, onClose, onSaved }: {
   role?: AdminRole;
-  privileges: AdminPrivilegeDefinition[];
+  privileges: (AdminPrivilegeDefinition & { registryText: string })[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -459,14 +460,14 @@ function CustomRoleDialog({ role, privileges, onClose, onSaved }: {
     const byModule = new Map<string, AdminPrivilegeDefinition[]>();
     for (const priv of privileges) {
       const mod = priv.module ?? "workspace";
-      const displayName = priv.name ?? priv.id;
-      if (q && !`${priv.id} ${displayName} ${priv.description} ${mod}`.toLowerCase().includes(q)) continue;
+      const section = translateText(`organization.admin.privilegeModule.${mod}`, mod);
+      if (q && ![priv.id, mod, section, priv.registryText, priv.name, priv.description].some(text => text?.toLowerCase().includes(q))) continue;
       const list = byModule.get(mod) ?? [];
       list.push(priv);
       byModule.set(mod, list);
     }
     return [...byModule.entries()].sort(([a], [b]) => a.localeCompare(b));
-  }, [privileges, filter]);
+  }, [privileges, filter, t]);
 
   const toggle = (id: string) => {
     setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
@@ -506,11 +507,12 @@ function CustomRoleDialog({ role, privileges, onClose, onSaved }: {
       <legend>{t("organization.adminroles.selectedPrivileges", { count: selected.length })}</legend>
       <div className="og-dept-checklist">
         {grouped.map(([mod, list]) => <div key={mod}>
-          <p className="og-hint"><strong>{mod}</strong></p>
+          <p className="og-hint"><strong>{translateText(`organization.admin.privilegeModule.${mod}`, mod)}</strong></p>
           {list.map((priv) => <label key={priv.id} className="og-check">
             <Checkbox checked={selected.includes(priv.id)} onChange={() => toggle(priv.id)}/>
             <span>
-              <span><strong>{priv.name ?? priv.id}</strong> (<code>{priv.id}</code>)</span>
+              <strong>{priv.name ?? priv.id}</strong>
+              <code>{priv.id}</code>
               {priv.departmentScopable && <> <span className="og-dept-badge">{t("organization.adminroles.deptScopable")}</span></>}
               <span className="og-reading">{priv.description}</span>
             </span>

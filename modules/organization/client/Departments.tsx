@@ -772,7 +772,7 @@ function CreateDepartmentDialog({ parent, activeDepartments, onClose, onCreated 
     }}>
     <label className="og-field">
       {t("organization.name")}
-      <input value={name} onChange={(event) => setName(event.target.value)} autoFocus required/>
+      <input value={name} onChange={(event) => setName(event.target.value)} required/>
     </label>
     <label className="og-field">
       {t("organization.departments.parent")}
@@ -817,7 +817,7 @@ function EditDepartmentDialog({ department, onClose, onSaved }: {
     }}>
     <label className="og-field">
       {t("organization.name")}
-      <input value={name} onChange={(event) => setName(event.target.value)} autoFocus required/>
+      <input value={name} onChange={(event) => setName(event.target.value)} required/>
     </label>
     <label className="og-field">
       {t("organization.departments.code")}
@@ -981,7 +981,7 @@ function MemberProfileDialog({ member, members, onClose, onSaved }: {
     }}>
     <label className="og-field">
       {t("organization.departments.memberTitle")}
-      <input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus/>
+      <input value={title} onChange={(event) => setTitle(event.target.value)}/>
     </label>
     <label className="og-field">
       {t("organization.departments.manager")}
