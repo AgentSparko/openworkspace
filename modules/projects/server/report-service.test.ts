@@ -270,16 +270,20 @@ test("GoalReportService generates SmartDoc, Slides, and Briefing Site with compa
   });
   const launch = await goalsService.createGoal(ada, {
     title: "Launch",
+    summary: "Prepare a launch checklist",
     bindings: ["budget", "revoked"].map(id => ({
       bindingRole: "approval" as const, resource: { workspace: ada.workspace, type: "approvals.request", id },
     })),
   });
   for (const uiLocale of ["en-US", "zh-CN"]) {
     const report = await reviewService.generateReport({ ...ada, localization: { ...productLocalization, uiLocale } }, {
-      projectId: launch.id, format: "doc", reviewNotes: "Book the studio earlier.", prompt: "Internal drafting instructions",
+      projectId: launch.id, format: "doc", useModel: false, prompt: "Internal drafting instructions",
+      reviewNotes: uiLocale === "zh-CN" ? "总结：已上线 9 家。请简要总结。" : "Draft approved yesterday. Please summarize briefly.",
     });
     const body = String(executedCalls.at(-1)?.input.text);
-    assert.ok(body.includes("Book the studio earlier."));
+    assert.ok(body.includes("Prepare a launch checklist"));
+    assert.ok(body.includes(uiLocale === "zh-CN" ? "总结：已上线 9 家。" : "Draft approved yesterday."));
+    assert.doesNotMatch(body, /Please summarize|请简要总结/);
     assert.doesNotMatch(body, /Internal drafting instructions|No decisions|revoked|Executive Summary/);
     assert.ok(body.includes(uiLocale === "zh-CN" ? "已退回修改 · Media budget [E1]" : "Returned for changes · Media budget [E1]"));
     assert.deepEqual(report.evidenceRefs.map(ref => ref.href), ["#/approvals/budget"]);
@@ -292,6 +296,7 @@ test("GoalReportService generates SmartDoc, Slides, and Briefing Site with compa
     });
     const output = JSON.stringify(executedCalls.at(-1)?.input);
     assert.equal(report.generatedByKind, "template");
+    assert.equal(report.modelFallback, false);
     assert.equal(modelCalled, false);
     assert.match(output, /进度汇报/);
     assert.match(output, /Marketing/);
@@ -304,19 +309,58 @@ test("GoalReportService generates SmartDoc, Slides, and Briefing Site with compa
     projectId: launch.id, format: "slide", purpose: "retrospective",
   }), { code: "invalid_input" });
   for (modelResponse of ["{}", "not JSON", JSON.stringify({ executiveSummary: "Unverified [E999]" })]) {
-    const fallback = await reportService.generateReport(ada, { projectId: launch.id, format: "doc", purpose: "progress" });
+    const fallback = await reportService.generateReport(ada, {
+      projectId: launch.id, format: "doc", purpose: "progress", useModel: true, generatedByKind: "model",
+    });
     assert.equal(fallback.generatedByKind, "template");
+    assert.equal(fallback.modelFallback, true);
     const body = String(executedCalls.at(-1)?.input.text);
     assert.match(body, /Media budget \[E1\]/);
     assert.doesNotMatch(body, /Unverified/);
   }
+  for (const purpose of ["retrospective", "progress"] as const) {
+    modelResponse = JSON.stringify(purpose === "progress" ? { awaitingApproval: "E1" } : { N1: "outcome", N2: "gap", N3: "improvement" });
+    const result = await reportService.generateReport(ada, {
+      projectId: launch.id, format: "doc", purpose, useModel: true,
+      ...(purpose === "retrospective" && { reviewNotes: "We finished the pilot. We used an old price list. Next time, use a checklist. Please summarize briefly." }),
+    });
+    assert.equal(result.generatedByKind, "model");
+    assert.equal(result.modelFallback, false);
+    const text = String(executedCalls.at(-1)?.input.text);
+    assert.equal(text.split("Returned for changes · Media budget [E1]").length, 2);
+    assert.doesNotMatch(text, /Please summarize/);
+    if (purpose === "retrospective") {
+      assert.match(text, /We used an old price list/);
+      assert.match(text, /## Summary\n\n• We finished the pilot\./);
+      assert.match(text, /What to change next time/);
+      assert.doesNotMatch(text, /Progress at a glance/);
+    } else {
+      assert.match(text, /Needs approval/);
+      assert.doesNotMatch(text, /What to change next time/);
+    }
+  }
+  modelResponse = JSON.stringify({ N1: "improvement" });
+  const misclassified = await reportService.generateReport(ada, {
+    projectId: launch.id, format: "doc", purpose: "retrospective", reviewNotes: "We finished the pilot.",
+  });
+  assert.equal(misclassified.modelFallback, true);
+  assert.doesNotMatch(String(executedCalls.at(-1)?.input.text), /What to change next time/);
   await goalsService.archiveGoal(ada, goal.id);
   const count = executedCalls.length;
   await assert.rejects(reportService.generateReport(ada, {
     projectId: goal.id, format: "smartdoc",
   }), { code: "precondition_failed" });
   assert.equal(executedCalls.length, count);
-  assert.equal(publishedEvents.filter((e) => e.type === "projects.project.report.generated").length, 13);
+  assert.equal(publishedEvents.filter((e) => e.type === "projects.project.report.generated").length, 16);
+
+  const empty = await goalsService.createGoal(ada, { title: "Planning" });
+  modelCalled = false;
+  const noChoices = await reportService.generateReport(ada, {
+    projectId: empty.id, format: "doc", purpose: "retrospective", useModel: true,
+  });
+  assert.equal(modelCalled, false);
+  assert.equal(noChoices.generatedByKind, "template");
+  assert.equal(noChoices.modelFallback, false);
 
   const largeProject = createGoalReportService({
     goalsRepository, advisorService, watchService, capabilities: () => registry, events,
