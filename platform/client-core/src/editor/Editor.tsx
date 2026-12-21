@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { PersonChip } from "../people/PersonCard";
 import { openedPartnerPlace } from "../account";
-import { ArrowLeft, CircleAlert, CloudCheck, CloudUpload, Ellipsis, EllipsisVertical, Eye, FolderInput, History, Link, Lock, MessageSquareText, Star, UserPlus, StarFilled } from "../ui/icons";
+import { ArrowLeft, CircleAlert, CloudCheck, CloudUpload, Ellipsis, EllipsisVertical, Eye, FolderInput, History, Link, Lock, MessageSquareText, ProgressActivity, Star, UserPlus, StarFilled } from "../ui/icons";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import type { FileCapabilities } from "@open-workspace/core/access";
 import type { FileSyncFreshness } from "@open-workspace/core/data-sync";
@@ -961,11 +961,19 @@ function Editor({ file, kind, back, closing, returnTo, reviewOnPhone, form, setD
     event.preventDefault();
     void leave(() => home).catch(handleError);
   }}><ArrowLeft size={18} className="ow-mirror"/>{t(returnLabel(returnTo))}</a>;
+  const projectControl = !lost && !audienceMode && <EditorGoalSlot fileId={file.id} fileName={file.name} fileKind={file.kind}
+    canEdit={editable} compact={phoneFrame || chrome === "floating"}/>;
+  const badgeState = busy ? "saving" : saveState;
+  const iconOnly = chrome === "floating" || badgeState === "saved";
+  const statusLabel = <span className={iconOnly ? "sr-only" : badgeState === "connecting" ? "ow-connecting" : undefined}>{status}</span>;
   const saveBadge = loaded && <span className="save-status" role="status" title={status}>
-    {busy ? <><CloudUpload size={18}/>{t(busy)}</> : saveState === "saved" ? <><CloudCheck size={18}/><span className="sr-only">{t(filesPlace().saved)}</span></>
-      : saveState === "saving" ? <><CloudUpload size={18}/>{t("workspace.saving")}</>
-      : saveState === "connecting" ? <><CloudUpload size={18}/><span className="ow-connecting">{t("workspace.connecting")}</span></>
-        : <button className="icon-button" onClick={() => run(() => flushRef.current())}><CircleAlert size={16}/> {t("workspace.retrySave")}</button>}
+    {badgeState === "error" ? <button className="icon-button" onClick={() => run(() => flushRef.current())}>
+      <CircleAlert size={16}/>{statusLabel}
+    </button> : <>
+      {badgeState === "saved" ? <CloudCheck size={18}/>
+        : chrome === "floating" ? <ProgressActivity size={18} className="ow-save-progress"/> : <CloudUpload size={18}/>}
+      {statusLabel}
+    </>}
   </span>;
   const peoplePopover = people.length > 0 && !lost && <Popover focus={roster} label={translate("workspace.editor.peopleHere", locale, { count: people.length })} icon={<Avatar user={people[0]} size={32}/>}>
     <ul ref={roster} tabIndex={-1} className="editor-people" aria-label={t("workspace.editor.otherPeople")}>
@@ -1007,6 +1015,7 @@ function Editor({ file, kind, back, closing, returnTo, reviewOnPhone, form, setD
       <span className="editor-float-divider" aria-hidden/>
       {nameField}
       {aiDisclosure}
+      {projectControl}
       {accessBadge}
       {saveBadge}
       <span className="editor-float-divider" aria-hidden/>
@@ -1033,6 +1042,7 @@ function Editor({ file, kind, back, closing, returnTo, reviewOnPhone, form, setD
         title={can(file, "canMove") ? undefined : t("workspace.askForAccess")} aria-label={t("workspace.move")}
         disabled={!can(file, "canMove")} onClick={() => app.move()}><FolderInput size={18}/></button>
       {aiDisclosure}
+      {projectControl}
     </>}
     access={accessBadge}
     back={backLink}
@@ -1082,7 +1092,7 @@ function Editor({ file, kind, back, closing, returnTo, reviewOnPhone, form, setD
             {action.primary && <button type="button" className="secondary editor-action-main" disabled={disabled}
               title={blocked ? reasonFor(blocked, locale) : undefined}
               onMouseDown={(event) => event.preventDefault()} onClick={() => !disabled && run(() => action.primary!(context))}>
-              {Icon && <Icon size={18}/>} {label}
+              {Icon && <Icon size={18}/>} {phoneFrame && Icon ? <span className="sr-only">{label}</span> : label}
             </button>}
             <Menu.Root modal={false}>
               <Menu.Trigger className={action.primary ? "secondary editor-action-caret" : "secondary"} disabled={disabled}
@@ -1133,7 +1143,6 @@ function Editor({ file, kind, back, closing, returnTo, reviewOnPhone, form, setD
     toolbar={!audienceMode && context && view && view.tools.length > 0 && <Toolbar entries={view.tools} menus={view.searchable} context={context} run={run} label={t("workspace.editingToolbar")} messages={messages}
       modes={editable && loaded?.product.modes} collapsed={menusHidden} onCollapse={setMenusHidden}/>}
     error={<>
-      {!lost && <EditorGoalSlot fileId={file.id} fileName={file.name} fileKind={file.kind} canEdit={editable}/>}
       {actionError && <p className="editor-error" role="alert">{t(actionError)}</p>}
       {freshness && !lost && <div className="editor-freshness" role="region" aria-label={t("workspace.sync.freshnessLabel")}>
         <span>
