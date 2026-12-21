@@ -18,7 +18,7 @@ What the default suite does for a person and how its interface is built: Drive, 
 | [ontology-graph.md](ontology-graph.md) | Interactive knowledge ontology graph view in Admin › Apps › Knowledge (source swimlanes, version filter, draft/suggested nodes) |
 | [notifications.md](notifications.md) | The bell in every header, its panel, desktop notifications, and the Notifications page with its settings |
 | [settings.md](settings.md) | The personal and administrative Language and region settings |
-| [accessibility.md](accessibility.md) | WCAG 2.2 Level AA compliance, keyboard shortcuts, landmarks, focus, contrast, and Univer 1.6.0 canvas limitations |
+| [accessibility.md](accessibility.md) | WCAG 2.2 Level AA compliance, keyboard shortcuts, landmarks, focus, contrast, and Univer SDK canvas limitations |
 | [voice-input.md](voice-input.md) | The shared voice input against Voice typing in Google Docs and the recording menu of Google Chat |
 | [mail.md](mail.md), [calendar.md](calendar.md), [chat.md](chat.md), [meet.md](meet.md), [contacts.md](contacts.md), [sites.md](sites.md), [copilot.md](copilot.md) | Google's layout and measured references followed by the built Mail, Calendar, Chat, Meet, Contacts, Sites and Copilot apps |
 | [groups.md](groups.md) | Google Groups reference followed by Groups for Business (BP25): the `#/groups` app, distribution lists, discussions, collaborative inboxes, and Admin › Directory › Groups & Target audiences |
@@ -62,7 +62,7 @@ Matches [Google Workspace's supported desktop browsers](https://knowledge.worksp
 | Mozilla Firefox | Gecko | `firefox` | `ubuntu-latest` | Uses styled `conic-gradient` `<select>` fallback and standard CSS masks/logical properties |
 | Apple Safari | WebKit | `webkit` | `macos-latest` | Uses styled `conic-gradient` `<select>` fallback and standard CSS masks/logical properties |
 
-Known upstream SDK notes (Univer 1.6.0): `@univerjs/ui` (`DesktopBeforeCloseService`) registers a legacy `window` `unload` listener, and `@univerjs/network` (`univer.network.socket.service`) calls `WebSocket.send` during editor teardown without guarding `readyState`; on Chromium 140+ (Chrome and Edge) these emit console messages without affecting editor functionality or persistence.
+Known upstream Univer SDK notes: `@univerjs/ui` (`DesktopBeforeCloseService`) registers a legacy `window` `unload` listener, and `@univerjs/network` (`univer.network.socket.service`) calls `WebSocket.send` during editor teardown without guarding `readyState`; on Chromium 140+ (Chrome and Edge) these emit console messages without affecting editor functionality or persistence.
 
 ## Files
 
@@ -257,7 +257,7 @@ Read from the signed-in Google Drive and Google Docs in a Chrome window of 1440�
 | --- | --- | --- |
 | Page | `#f8fafd` behind a white content panel from (257, 63), radius 16px 16px 0 0, which runs to the bottom of the window | The panel starts at (257, 64) with the same colors. Its upper corners have a 16px radius and its square lower corners reach the bottom of the viewport |
 | Search | 834×48 at (256, 7), `#e9eef6`, radius 28px; input 16px/24px | The same; y 8 |
-| New | 101×56 at (16, 71), white, radius 16px, padding 18px 20px 18px 16px; shadow `0 1px 2px rgb(0 0 0 / .3), 0 1px 3px 1px rgb(0 0 0 / .15)` | The same dimensions. The label was 400 on the baseline and 500 with the [Drive button fix](https://github.com/dream-num/open-workspace/pull/248). |
+| New | 101×56 at (16, 71), white, radius 16px, padding 18px 20px 18px 16px; shadow `0 1px 2px rgb(0 0 0 / .3), 0 1px 3px 1px rgb(0 0 0 / .15)` | The same dimensions. The label was 400 on the baseline and 500 with the [Drive button fix](https://github.com/dream-num/openworkspace/pull/248). |
 | Navigation | Entries 224×32, fully rounded, 14px/20px; current entry `#c2e7ff` | The same |
 | Title | 24px/32px at x 277, y 83 | The same; the title is a 40px button that starts at x 261 |
 | Filter chips | 32px high, radius 8px, 1px `#747775`, 500 14px/16px `#444746` | The same |
