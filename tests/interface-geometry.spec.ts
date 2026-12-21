@@ -1,3 +1,4 @@
+import { offerCapabilities, offerMailbox } from "./support/workspace";
 import { expect, test, type Locator } from "@playwright/test";
 
 async function box(control: Locator) {
@@ -43,6 +44,8 @@ test("the Google Chat header keeps its settings symbol centered at the header si
 
 for (const route of ["chat", "files", "mail", "calendar", "doc"]) {
   test(`U6: the Google assistant docks below the full-width ${route} header`, async ({ page }) => {
+    await offerCapabilities(page, "copilot.run.start");
+    if (route === "mail") await offerMailbox(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/?pack=google#/${route}`);
     const trigger = page.locator('header button[data-panel="copilot"]');
@@ -50,6 +53,7 @@ for (const route of ["chat", "files", "mail", "calendar", "doc"]) {
     const panel = page.locator('aside[data-panel="copilot"]');
     await expect(trigger).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
+    if (route === "mail") await expect(page.getByRole("main", { name: "Mail of reader@example.test" })).toBeVisible();
     const original = await box(header);
     expect(original.width).toBe(1440);
     const button = await box(trigger);
@@ -186,6 +190,7 @@ for (const [pack, height] of [["google", 40], ["slack", 36]] as const) {
   });
 
   test(`${pack} centers the form below its tabs and keeps action icons centered when the rail moves`, async ({ page }) => {
+    await offerCapabilities(page, "forms.ai.suggest");
     await page.goto(`/?pack=${pack}#/forms`);
     await page.getByRole("button", { name: /Blank form/ }).click();
     const tabs = await box(page.getByRole("tablist"));
