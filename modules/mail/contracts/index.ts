@@ -289,6 +289,25 @@ export interface Binding {
 export const mailConnectKinds = ["gmail", "microsoft", "imap"] as const;
 export type MailConnectKind = (typeof mailConnectKinds)[number];
 
+/** Whether a host is one of the servers an organization allows, by its name or a `*.domain` pattern (MAIL-007). */
+export function hostAllowed(host: string, allowed: string[]): boolean {
+  const wanted = host.trim().toLowerCase().replace(/\.$/, "");
+  return allowed.some((entry) => {
+    const pattern = entry.trim().toLowerCase().replace(/\.$/, "");
+    if (!pattern) return false;
+    if (pattern.startsWith("*.")) return wanted.endsWith(pattern.slice(1)) && wanted.length > pattern.length - 1;
+    return wanted === pattern;
+  });
+}
+/** Optional organization defaults for the two servers. A member still signs in to their own mailbox. */
+export interface MailServerPreset { displayName?: string; imap: MailServerAddress; smtp: MailServerAddress }
+export interface MailExternalPolicyUpdate {
+  allowed?: boolean;
+  providers?: MailConnectKind[];
+  preset?: MailServerPreset;
+  clearPreset?: boolean;
+}
+
 /** Whether a person may connect a mailbox at a provider now, and if not, why (MAIL-007). */
 export interface MailConnectOption {
   provider: MailConnectKind; available: boolean; reason?: string;
@@ -299,6 +318,7 @@ export interface MailConnectOption {
    * person may sign in there (XOAUTH2 or OAUTHBEARER) instead of giving a password for applications. Left out otherwise.
    */
   oauth?: boolean;
+  preset?: MailServerPreset;
 }
 
 /** How a connection to an IMAP or SMTP server is protected. `none` is taken only for a server on this machine. */
@@ -369,7 +389,10 @@ export interface MailAccount {
 export interface MailSharedCandidate { address: string; name?: string; opened: boolean }
 
 export const mailPolicyFields = ["inbound", "domains", "outbound"] as const;
-export const mailExternalPolicySettingKeys = ["mail.externalAccounts.allowed", "mail.connect.providers"] as const;
+export const mailImapServersKey = "mail.imap.servers";
+export const mailSyncKeys = ["mail.sync.mode", "mail.sync.days", "mail.sync.background"] as const;
+export const mailCacheDays = ["7", "30", "90"] as const;
+export const mailExternalPolicySettingKeys = ["mail.externalAccounts.allowed", "mail.connect.providers", "mail.imap.preset", ...mailSyncKeys] as const;
 export const mailPolicySettingKeys = mailPolicyFields.map(field => "mail.external." + field);
 export const externalMailModes = ["internal", "replies", "domains", "all"] as const;
 export type ExternalMailMode = (typeof externalMailModes)[number];
@@ -705,7 +728,7 @@ export interface MailProvider {
   /** Conditions the provider cannot answer on its server, each with why (MAIL-027). The rest it answers. */
   readonly unsupportedConditions?: Partial<Record<MailCondition, string>>;
   /** Finds mail in a folder or the whole mailbox, on the provider's server (MAIL-027), newest first. */
-  search(workspace: string, mailbox: MailboxAccess, query: MailSearch): Promise<ProviderMailPage>;
+  search(workspace: string, mailbox: MailboxAccess, query: MailSearch, purpose?: "background"): Promise<ProviderMailPage>;
   /** The conversation a message is in, or nothing when the mailbox has no such message. */
   thread(workspace: string, mailbox: MailboxAccess, message: string): Promise<MailThread | undefined>;
   /** Marks messages read or unread. */
@@ -720,6 +743,8 @@ export interface MailProvider {
   removeShared(workspace: string, address: string): Promise<void>;
   /** Whether the provider holds a person's mailbox at this address, for binding it to someone. */
   hasMailbox(workspace: string, address: string): Promise<boolean>;
+  /** Count only the inbox. A background check must not enumerate every label. */
+  inboxCounts?(workspace: string, mailbox: MailboxAccess): Promise<{ total: number; unread: number }>;
   /** Lists previously unseen inbox IDs and their delivery times without reading message bodies or file metadata. */
   inboxChanges?(workspace: string, mailbox: MailboxAccess, limit: number, known: ReadonlySet<string> | undefined): Promise<Pick<MailSummary, "id" | "receivedAt">[]>;
   /** Resolves when push stops. An absent implementation or a connection loss falls back to inbox polling. */

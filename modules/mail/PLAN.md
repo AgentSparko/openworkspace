@@ -10,7 +10,7 @@ Needs: W4, W5, W6, W14; N0 for `openworkspace add`.
 2. The native Apache-2.0 Rust mail engine (`open-workspace-mail` in `services/mail`) behind `server/providers/native.ts`; multi-tenant domains and mailboxes in the workspace database ([decision 0105](../../docs/decisions/0105-native-rust-mail-engine.md))
 3. Settings and secrets: whether self-hosted mail is available, its mode, the internal endpoint and shared secret (MAIL-003)
 4. `openworkspace add mail --test`: native `open-workspace-mail` binary on SQLite, Alice and Bob, loopback only, demonstration domain only, idempotent restarts
-5. Admin › Apps › Mail: not configured, start the test, connect an instance, its state and domains, test the connection
+5. Admin › Apps › Mail: not configured, start the test, connect an instance, its state and domains, test the connection. The [setup guide](README.md#mail-setup) separates provider access, hosted mail and system notifications. Administrators can suggest a named pair of allowed servers. Employees authorize their own accounts.
 6. Unified workspace authentication and authorization across Web Mail, MCP, Flows, IMAP and SMTP Submission
 
 The native `open-workspace-mail` engine passed the installation, internal delivery, external refusal and restart cases in [the installer acceptance](../../apps/server/mail.test.ts).
@@ -63,7 +63,7 @@ Needs: E2.
 3. IMAP with SMTP: servers the organization allows, OAuth or a password for applications, the reconnect state
 4. Contract tests run against `open-workspace-mail` and an IMAP with SMTP server alike
 
-Proves: MAT-06, MAT-07, MAT-08.
+Proves: MAT-06, MAT-07, MAT-08. MAT-EXT-02 also covers the smart sync defaults, organization overrides and a notification arriving after the member leaves Web Mail.
 
 As built: steps 1 to 3. Its second part (DESIGN.md, "E3's second part as built"): Gmail's delegated mailboxes through the organization's service account with domain-wide delegation, once Google says the delegation is accepted; Microsoft 365's shared mailboxes found for a person among those administrators name, by asking Microsoft with the person's sign-in, since no published call lists them; IMAP and SMTP by OAuth (OAUTHBEARER or XOAUTH2) through the organization's sign-in service for its servers, beside the password for applications. Step 4 has service tests against the provider stand-ins and a [private native MAT-08 scenario](../../tests/support/connected-imap-native.ts). SQLite and PostgreSQL use `open-workspace-mail` for certificate-verified IMAP and authenticated SMTP submission. A member adds a real application password in desktop Web Mail, opens an incoming message and replies. The recipient signs in independently and reads the original addresses, reply and quoted text from their own inbox. A scoped MCP client searches the connected mailbox. The scenario also checks an incorrect and a revoked password, an unrelated member, the separate incoming and outgoing host policies, and the sealed reference in the binding. Public responses, audit entries and debug logs are checked for either password. Live Gmail and Microsoft 365 qualification remains open.
 
@@ -123,7 +123,7 @@ Completed all 14 D1 Business Plus parity rows on the native `open-workspace-mail
 3. External POP/IMAP client setup & admin access controls (`mail.imapEnabled`, `mail.popEnabled`, `mail.access.policy.{get,set}`, enforced on IMAP/POP access checks and external IMAP additions).
 4. Spam and infected mail filtering (`mail.security.policy.{get,set}`, deterministic EICAR malware + executable attachment blocking, GTUBE spam scoring & Spam folder routing).
 5. Organization mail filtering rules (`mail_org_rules`, migration 455; `mail.org.rule.{list,create,update,delete}`, evaluated before send/delivery for reject, quarantine, route, tag).
-6. Organization-wide outgoing SMTP mail gateway (`mail.gateway.{get,set,test}` + external SMTP relay routing).
+6. Organization-wide outgoing SMTP mail gateway (`mail.gateway.{get,set,test}` + external SMTP relay routing). The [Web Mail scenario](../../tests/mail-core.spec.ts) covers opt-in hosted domains and the [DNS tests](server/deliverability.test.ts) cover a separate receiving provider.
 7. Mandatory legal signatures in outgoing mail (`mail.legalSignature`, read-only preview in Composer, server-enforced idempotent text + HTML footer).
 8. Personal sender blocking (`mail_blocked_senders`, migration 455; `mail.sender.{list,block,unblock}`, message-header Block action and Blocked senders dialog).
 9. Personalized bulk email / mail merge (`mail.bulk.send`, Composer Mail merge mode with `{{field}}` templates, CSV import, live preview, isolated individual sends).

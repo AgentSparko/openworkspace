@@ -4,6 +4,24 @@ The mail module ([modules/mail](../../modules/mail/README.md)) draws Web Mail fr
 
 Read from Gmail on 2026-11-20 in a window 2560×1313 CSS pixels, light theme, default density. Nothing was changed in the account, and none of its content is recorded here. Positions are from the window's left edge; the list, the conversation and the composer keep their sizes at other widths, and what stretches is said.
 
+## Mail setup
+
+The existing mailbox review step and the External mailboxes tab share a collapsed Advanced sync settings disclosure. The server reads the saved values when it opens. The two selects and notification switch wrap with 12 px row and 24 px column gaps. On demand disables both dependent controls without clearing the saved choices. Members see no sync controls.
+
+MAIL-010 and MAIL-007, carry out and review. The [Admin comparison](admin.md#navigation-and-search-2026-12-12) supplies the navigation and settings measurements. The mail flow and the handoff between an administrator and a member are specific to Open Workspace. The existing status and individual settings stay accessible from their original tabs.
+
+In Chrome at 1440 × 900 the guide has 1086 CSS px inside its border in the Google pack and 1024 px in Slack. Its 204 px step column contains the member instructions. The content uses 28 px side padding, 24 px purpose icons and 18 px help icons in 32 px buttons. The step column stacks above the form below 731 px of available width. At 390 × 844 both packs give the guide 356 px inside the border, 16 px content padding and a vertical mail flow. The security gateway and scanner explanations work on hover, keyboard focus and activation. The four choices use two columns, dropping to one at 520 px. A pinned explanation sits below the entire group. Hover, focus and tap keep the radio buttons in place.
+
+The guide keeps deployment and DNS instructions separate from saved settings. A settings link opens a second tab, so the administrator can return to the same step. The hosted path shows outgoing delivery before incoming mail. The relay form shows the sender alongside the connection fields and keeps port and encryption in a closed disclosure. Save and test checks the connection and any configured sign-in. Sending a diagnostic message requires a separate action. Internal receiving leaves outgoing delivery available. The review reads back the organization defaults.
+
+**Existing mailboxes** starts with the service name and local mark. Selecting a service previews the relevant steps. At 1440 × 900 the guide shows six choices in three columns. At 390 × 844 the two columns use 6 px gaps and 20 px marks. The Chinese guide in Google measured 356 × 739 px inside the border, and the employee dialog measured 356 × 394 px. Below 339 px of guide width the choices stack. Gmail and Microsoft 365 lead to application setup. Tencent Exmail, Alibaba Mail and Zoho Mail fill both work servers. Other provider accepts custom hosts. Port, TLS and the optional name employees see stay under Advanced settings. Allowing hosts and publishing the suggestion are separate actions.
+
+Mail › Add a mailbox opens a short form directly when the employee has no mailbox and the recommended servers are the only available provider. Employees can inspect both hosts before authorization. Back clears the password and restores the original choices. If another sign-in option is available, the employee sees the provider list first.
+
+**Mail to a hosted domain** pairs the selected recipient domain with local and SMTP delivery radios. Below 520 px the domain, controls and explanation share one column. The relay help explains why a recipient may see the sending provider alongside the employee's address. Hover or focus the help button for a tooltip, or press it to keep the explanation open.
+
+The review shows the saved route separately from the organization's incoming and outbound permissions. With a relay, the DNS summary shows the published MX destinations and required checks. A disclosure holds detailed findings and optional policies. The diagnostic form explains how to verify the employee route independently.
+
 ## Group mail
 
 Google Groups shows an address and membership subscription in My groups. The Mail composer keeps the group address in From, separate from the personal mailbox where Sent is stored. Group conversations offer explicit reply targets. The administration panel uses the existing settings row, selection control, source labels and effective permissions table in both interface packs. In the supplied 4288 × 2361 Google Groups reference the two-line group entry runs from y=424 to y=514 (90 image pixels), with a 56 image-pixel avatar and a separate subscription selector. These are screenshot pixels, without an assumed CSS scale.

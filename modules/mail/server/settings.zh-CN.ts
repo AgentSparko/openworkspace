@@ -36,6 +36,15 @@ export default {
     label: "邮件导入服务凭据",
     description: "此部署与专用导入服务共享的凭据，在工作区服务器上加密保存。",
   },
+  "mail.sync.mode": {
+    label: "同步方式", description: "智能同步会在后台检查员工连接的工作邮箱。按需读取仅在使用邮件时检查。",
+    options: { smart: "智能同步", onDemand: "按需读取" },
+  },
+  "mail.sync.days": {
+    label: "近期邮件范围", description: "仅在有限的内存中缓存近期摘要和已打开的邮件，较早的邮件仍可搜索。",
+    options: { "7": "7 天", "30": "30 天", "90": "90 天" },
+  },
+  "mail.sync.background": { label: "后台新邮件提醒", description: "关闭邮件页面后仍可收到新邮件提醒，遵循员工的个人通知偏好。" },
   "mail.externalAccounts.allowed": {
     label: "允许使用外部邮箱",
     description: "允许成员连接和同步 Gmail、Microsoft 365 和 IMAP/SMTP 等个人外部邮箱。关闭后，整个组织都不能新建连接、读取、同步或发送外部邮件。",
@@ -43,6 +52,10 @@ export default {
   "mail.connect.providers": {
     label: "允许连接的邮箱类型",
     description: "可选 gmail、microsoft（Microsoft 365）或 imap（通过 IMAP 和 SMTP 连接）。使用前两项还需在下方配置组织的应用。",
+  },
+  "mail.imap.preset": {
+    label: "推荐的邮件服务器",
+    description: "邮件配置向导向成员推荐的 IMAP 和 SMTP 主机、端口与加密方式。两台服务器都必须在允许列表中。",
   },
   "mail.imap.servers": {
     label: "允许使用的 IMAP 和 SMTP 服务器",
@@ -156,6 +169,10 @@ export default {
   "mail.gateway.enabled": {
     label: "组织外发邮件网关",
     description: "通过指定的 SMTP 中继网关发送组织邮件。",
+  },
+  "mail.gateway.relayDomains": {
+    label: "通过 SMTP 中继投递的托管域名",
+    description: "在 OWS 邮件中，发往这些域名的邮件通过中继投递。其他托管域名仍在本地投递。",
   },
   "mail.gateway.host": {
     label: "外发网关主机",
