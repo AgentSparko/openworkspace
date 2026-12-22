@@ -13,7 +13,7 @@ import { AttachmentField, EventSettings, eventTimeZones, type EventServices, typ
 import { Checkbox } from "@open-workspace/client-core/ui/Checkbox";
 import { ScheduleHistory } from "./ScheduleHistory";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { appointmentMeetingType, descriptionText, type DescriptionLine } from "@open-workspace/calendar-contracts/booking";
+import { appointmentMeetingType, guestAddress, descriptionText, type DescriptionLine } from "@open-workspace/calendar-contracts/booking";
 import { callCapability } from "@open-workspace/client-core/capabilities";
 import { inspectPerson } from "@open-workspace/client-core/people/PersonCard";
 import { PeopleList, usePeopleSearch, type PickerEntry } from "@open-workspace/client-core/people/PeoplePicker";
@@ -83,6 +83,7 @@ export function ScopeDialog({ title, onChoose, onClose, choices = ["this", "foll
 }
 
 
+const emailPattern = new RegExp(guestAddress.pattern);
 const wallClock = createTimeService();
 
 export function EventDialog({ booking, members, people, deadline, attachMeet, services, me, draft, fullscreen = false, event, occurrence, calendars, zone, onClose, onSaved }: {
@@ -146,6 +147,8 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
   const permissionsChanged = permissions.modify !== (event?.guestPermissions?.modify ?? false)
     || permissions.invite !== (event?.guestPermissions?.invite ?? false) || permissions.seeList !== (event?.guestPermissions?.seeList ?? true);
   const [declineMessage, setDeclineMessage] = useState(event?.declineMessage ?? "");
+  const [external, setExternal] = useState<string[]>(event?.externalAttendees ?? []);
+  const [invalidAddress, setInvalidAddress] = useState(false);
   const [guest, setGuest] = useState("");
   const [guestOpen, setGuestOpen] = useState(false);
   const [guestAbove, setGuestAbove] = useState(false);
@@ -175,7 +178,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
   );
   const [meetingCode, setMeetingCode] = useState<string | null>();
   const slot: EventSlot = { date: startDate, endDate, startTime, endTime, allDay };
-  const autoMeeting = defaultConferencing && !allDay && guests.length > 0 && !invalidMeeting(slot, timeZone, services.maxDuration);
+  const autoMeeting = defaultConferencing && !allDay && guests.length + external.length > 0 && !invalidMeeting(slot, timeZone, services.maxDuration);
   const meetingState = meetingChoice ?? (autoMeeting ? "pending" : "none");
   const meeting = meetingState !== "none";
   const showLanes = meeting || guests.length > 0;
@@ -266,7 +269,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
 
   const [applied, setApplied] = useState<{ exact: Extract<SchedulingAnswer, { state: "suggested" }>; start: string; end: string; zone: string }>();
   const duration = minuteOf(endTime) - minuteOf(startTime);
-  const suggest = !event && !allDay && !rule && startDate === endDate && duration > 0 && guests.length === 1 && memberGuests.length === 1
+  const suggest = !event && !allDay && !rule && startDate === endDate && duration > 0 && !external.length && guests.length === 1 && memberGuests.length === 1
     && writable.some(entry => entry.id === calendar && entry.primary && entry.owner.id === me);
   function applyTime(exact: Extract<SchedulingAnswer, { state: "suggested" }>) {
     const start = wallClock.toLocal(exact.start, timeZone).slice(0, 16), end = wallClock.toLocal(exact.end, timeZone).slice(0, 16);
@@ -284,7 +287,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
   }
   const snapshot = () => JSON.stringify([allDay, startDate, endDate, startTime, endTime, timeZone]);
   const initial = useRef(snapshot());
-  const content = JSON.stringify([title, rule, description, lines, color, permissions, declineMessage, location, calendar, guests, visibility, busy, meetingState, otherAttachments, eventKind, autoDecline, selectedResources]);
+  const content = JSON.stringify([title, rule, description, lines, color, permissions, declineMessage, location, calendar, guests, external, visibility, busy, meetingState, otherAttachments, eventKind, autoDecline, selectedResources]);
   const initialContent = useRef(content);
   const meetingChanged = initialMeeting ? meetingState !== "attached" : meetingState !== "none";
   const kindChanged = eventKind !== (event?.eventKind ?? "default") || (eventKind !== "default" && autoDecline !== (event?.autoDecline ?? true));
@@ -308,6 +311,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
     ...(color !== event?.color && { color: color ?? null }),
     ...(lines && { descriptionLines: lines }),
     title: title.trim(), description, location, attendees: [...new Set([...guests.map((entry) => entry.id).filter((id) => !alone.some((entry) => entry.id === id)), ...exception?.excluded ?? []])], visibility,
+    ...(external.length || event?.externalAttendees?.length ? { externalAttendees: external } : {}),
     ...(busy !== undefined ? { busy } : {}),
     ...(eventKind !== "default" ? { eventKind, autoDecline } : event?.eventKind ? { eventKind: "default" as const } : {}),
     ...(selectedResources.length > 0 || event?.resources?.length ? { resources: selectedResources } : {}),
@@ -386,9 +390,22 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
   }
   const submit = (formEvent: FormEvent) => {
     formEvent.preventDefault();
-    if (overLimit) return;
+    if (overLimit || invalidAddress) return;
     if (event?.recurrence && occurrence && !onlyReminder) setAsking(true);
     else void save();
+  };
+  const addExternal = (address: string) => {
+    const email = address.trim().toLowerCase();
+    if (email.length > guestAddress.maxLength || !emailPattern.test(email)) {
+      setInvalidAddress(true);
+      return false;
+    }
+    setInvalidAddress(false);
+    if (calendar.startsWith("google-")) {
+      const id = "google-guest:" + email;
+      if (!guests.some(entry => entry.id === id)) setGuests([...guests, { id, name: email }]);
+    } else setExternal(current => current.includes(email) ? current : [...current, email]);
+    return true;
   };
   const addGuestEntry = (entry: PickerEntry) => {
     if (entry.kind === "label" && entry.memberUserIds?.length) {
@@ -403,15 +420,14 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
       const matched = [entry.email, ...(entry.emails ?? [])]
         .map(email => email && guestSearch.members.get(email.trim().toLowerCase())).find(member => Boolean(member));
       if (matched && !guests.some(g => g.id === matched.id)) setGuests([...guests, { id: matched.id, name: matched.name }]);
-      else if (!matched && entry.email && calendar.startsWith("google-")) addExternal(entry.email);
-      else if (!matched) { setProblem(t("calendar.noSuchPerson")); return; }
+      else if (!matched) {
+        const address = entry.email ?? entry.emails?.[0];
+        if (!address) { setProblem(t("calendar.noSuchPerson")); return; }
+        if (!addExternal(address)) return;
+      }
     }
     setGuest("");
     setGuestOpen(false);
-  };
-  const addExternal = (email: string) => {
-    const id = "google-guest:" + email;
-    if (!guests.some(entry => entry.id === id)) setGuests([...guests, { id, name: email }]);
   };
   // Enter or blur may arrive before the directory reply. Only accept a single person implicitly. Expanding a label requires a pick.
   useEffect(() => {
@@ -420,8 +436,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
     const text = guest.trim().toLowerCase();
     const exact = guestResults.filter(entry => [entry.id, entry.name, entry.email].some(value => value?.toLowerCase() === text));
     if (exact.length === 1 && exact[0].kind === "person" && !guestSearch.more) addGuestEntry(exact[0]);
-    else if (!guestSearch.failed && !exact.length && calendar.startsWith("google-") && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(text)) {
-      addExternal(text);
+    else if (!guestSearch.failed && !exact.length && text && addExternal(text)) {
       setGuest("");
       setGuestOpen(false);
     }
@@ -569,7 +584,7 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
                   aria-activedescendant={guestOpen && guestResults[guestActive] ? `${heading}-people-list-${guestActive}` : undefined}
                   aria-label={t("calendar.addGuests")} placeholder={t("calendar.addGuests")} value={guest} autoComplete="off"
                   onFocus={event => showGuestSearch(event.currentTarget)}
-                  onChange={event => { setPendingGuest(false); setGuest(event.target.value); showGuestSearch(event.currentTarget); }}
+                  onChange={event => { setPendingGuest(false); setInvalidAddress(false); setGuest(event.target.value); showGuestSearch(event.currentTarget); }}
                   onKeyDown={(key) => {
                     if (inspectPerson(key)) return;
                     if (guestOpen && Boolean(guest.trim())) {
@@ -588,7 +603,11 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
                 </div>}
               </div>
               <InviteGroup people={people ?? members} conversation={!!members} guests={guests} change={setGuests}/>
-              <GuestList guests={guests} remove={id => setGuests(current => current.filter(guest => guest.id !== id))}/>
+              {invalidAddress && <span role="alert">{t("calendar.invalidAddress")}</span>}
+              <GuestList guests={[...guests, ...external.map(email => ({ id: email, name: email }))]} remove={id => {
+                setExternal(current => current.filter(email => email !== id));
+                setGuests(current => current.filter(guest => guest.id !== id));
+              }}/>
               {suggestions && allDay && <p>{t("calendar.noAvailability")}</p>}
               {canSuggest && (!fullscreen || suggestions) && suggest && <SchedulingSuggestion key={JSON.stringify([me, calendar, guests[0].id, startDate, startTime, endTime, timeZone])}
                 input={{ guest: guests[0].id, date: startDate, timeZone, preferredStart: startTime, durationMinutes: duration }} apply={applyTime}/>}
@@ -657,6 +676,6 @@ export function EventDialog({ booking, members, people, deadline, attachMeet, se
         {saveButton}
       </div>}
     </form>
-    {asking && <ScopeDialog title={t("calendar.editRecurring")} choices={permissionsChanged || declineMessage !== (event?.declineMessage ?? "") || color !== event?.color || lines !== event?.descriptionLines || rule !== event?.recurrence || meetingChanged || filesChanged || kindChanged || resourcesChanged ? ["following", "all"] : undefined} onClose={() => setAsking(false)} onChoose={(scope) => { setAsking(false); void save(scope); }}/>}
+    {asking && <ScopeDialog title={t("calendar.editRecurring")} choices={external.length || event?.externalAttendees?.length ? ["all"] : permissionsChanged || declineMessage !== (event?.declineMessage ?? "") || color !== event?.color || lines !== event?.descriptionLines || rule !== event?.recurrence || meetingChanged || filesChanged || kindChanged || resourcesChanged ? ["following", "all"] : undefined} onClose={() => setAsking(false)} onChoose={(scope) => { setAsking(false); void save(scope); }}/>}
   </Modal>;
 }
