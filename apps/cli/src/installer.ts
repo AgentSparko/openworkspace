@@ -1,5 +1,6 @@
 import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -41,6 +42,21 @@ export interface InstallerIo {
 
 export const INSTALLATION_FILE = "installation.json";
 export const DEPLOYMENT_FILE = "deployment.json";
+
+/** Replace settings atomically without ever following a deployment-file symlink. */
+async function writeDeployment(path: string, settings: Record<string, unknown>) {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new InstallerError("Refusing to write deployment settings through a symbolic link.");
+  }
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    // rename replaces the directory entry, not the target of a symlink swapped in after the check.
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
 
 /** The core and everything a chosen feature needs. */
 export function complete(features: Feature[], chosen: Iterable<string>): Set<string> {
@@ -176,7 +192,7 @@ export async function prepareStart(options: StartOptions): Promise<{ data: strin
   const set = (name: string, value: string) => { if (!env[name]?.trim()) variables[name] = value; };
   const deployment = join(data, DEPLOYMENT_FILE);
   if (answers.settings && Object.keys(answers.settings).length) {
-    await writeFile(deployment, `${JSON.stringify(answers.settings, null, 2)}\n`, { mode: 0o600 });
+    await writeDeployment(deployment, answers.settings);
   }
   for (const [key, value] of Object.entries(installationAccountSettings(env, data))) set(key, value);
   set("WORKSPACE_MODULES", modulesOf(options.modules, new Set(installation.features)).join(","));

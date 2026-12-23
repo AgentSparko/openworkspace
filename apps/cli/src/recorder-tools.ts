@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { fetchNativeAsset } from "./native-download.ts";
 import { recorderPrompt } from "./installer-messages.ts";
 import { buildRecorderTools, codecNotice, downloadVerified, installCodec, recorderRelease, verifyCodec } from "./recorder-build.ts";
+import { nativeAssets, pinnedDigest } from "../../../scripts/native-assets.mjs";
 
 const run = promisify(execFile);
 // Use the same ABI suffixes as the native Rust assets. A glibc build cannot be loaded on musl.
@@ -21,6 +22,7 @@ const platform = hostPlatform();
 export const recorderAsset = recorderRelease + "-" + platform + ".tar.gz";
 const release = "https://github.com/dream-num/openworkspace/releases/download/" + recorderRelease;
 type Environment = Record<string, string | undefined>;
+type AssetPins = Record<string, Record<string, Record<string, string>>>;
 export const recorderHome = (data: string) => join(data, "services", "recorder");
 const disabled = (home: string) => join(home, "disabled");
 
@@ -86,19 +88,22 @@ export async function verifyRecorderTools(tools: ReturnType<typeof toolsAt>) {
   }
 }
 
-async function fetchRelease(dir: string, fetcher: typeof fetch) {
+async function fetchRelease(dir: string, fetcher: typeof fetch, pins: AssetPins = nativeAssets) {
   if (platform.endsWith("-musl")) return false;
+  const expected = pinnedDigest("recorder", recorderRelease, recorderAsset, pins);
   const metadata = await fetcher("https://api.github.com/repos/dream-num/openworkspace/releases/tags/" + recorderRelease, { signal: AbortSignal.timeout(5000) });
   if ([403, 404, 429].includes(metadata.status)) return false;
   if (!metadata.ok) throw new Error(`Recorder release lookup failed (HTTP ${metadata.status}).`);
   const { assets } = await metadata.json() as { assets: { name: string; digest?: string }[] };
   const asset = assets.find(item => item.name === recorderAsset);
   if (!asset) return false;
-  if (!asset.digest?.match(/^sha256:[0-9a-f]{64}$/)) throw new Error("No verified recorder tool archive for this platform.");
+  if (!asset.digest?.match(/^sha256:[0-9a-f]{64}$/) || asset.digest !== expected) {
+    throw new Error("Recorder release digest does not match the committed SHA-256 pin.");
+  }
   const archive = join(dir, "tools.tar.gz");
   // The build recipe uses fixed deadlines for source builds. Installed binaries use idle timeouts instead.
   const download: typeof fetch = (url, init) => fetchNativeAsset(fetcher, url, 60_000, init?.redirect);
-  await downloadVerified(download, release + "/" + recorderAsset, asset.digest.slice(7), archive);
+  await downloadVerified(download, release + "/" + recorderAsset, expected.slice(7), archive);
   await run("tar", ["-xzf", "tools.tar.gz"], { cwd: dir });
   await rm(archive);
   await installCodec(dir, download);
@@ -106,7 +111,7 @@ async function fetchRelease(dir: string, fetcher: typeof fetch) {
 }
 
 /** Publish the pair only after both executables passed verification. Never replace system tools. */
-export async function installRecorderTools(home: string, mode: RecorderMode | "skip", fetcher: typeof fetch, log: (message: string) => void, build = false) {
+export async function installRecorderTools(home: string, mode: RecorderMode | "skip", fetcher: typeof fetch, log: (message: string) => void, build = false, pins: AssetPins = nativeAssets) {
   if (mode === "skip" || mode === "external") return;
   await mkdir(home, { recursive: true, mode: 0o700 });
   if (mode === "off") {
@@ -126,7 +131,7 @@ export async function installRecorderTools(home: string, mode: RecorderMode | "s
           await buildRecorderTools(stage, fetcher);
         } else {
           log("Checking " + release + " for " + recorderAsset + ". The codec downloads separately from ciscobinary.openh264.org.");
-          if (!await fetchRelease(stage, fetcher)) {
+          if (!await fetchRelease(stage, fetcher, pins)) {
             throw new Error("No verified recorder archive available. Use pnpm recorder:install --build or ows install --build-recorder to build locally.");
           }
         }

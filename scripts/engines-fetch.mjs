@@ -6,10 +6,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fetchNativeAsset } from "../apps/cli/src/native-download.ts";
 import { asset, engineFilename, engineRelease, engines, hostPlatform, platforms, root } from "./engines.mjs";
+import { nativeAssets, pinnedDigest } from "./native-assets.mjs";
 
 const checksum = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
 
-export async function fetchEngines({ optional, env = process.env, fetcher = fetch, base = root, platform = hostPlatform() }) {
+export async function fetchEngines({ optional, env = process.env, fetcher = fetch, base = root, platform = hostPlatform(), pins = nativeAssets }) {
   if (!platforms.includes(platform)) return;
   const offline = optional && (env.CI || env.npm_config_offline === "true");
   const cache = join(base, ".data/engines-cache");
@@ -24,15 +25,18 @@ export async function fetchEngines({ optional, env = process.env, fetcher = fetc
     try {
       // Existing loaders use the Cargo.lock suffix. Source-only changes must invalidate that cache too.
       const receipt = file + ".release";
+      let expected;
       if (existsSync(file)) {
         tag ??= engineRelease(base);
+        expected = pinnedDigest("engines", tag, name, pins);
         const saved = await readFile(receipt, "utf8").catch(() => "");
-        if (saved === tag + " " + checksum(await readFile(file))) continue;
+        if (saved === tag + " " + expected && checksum(await readFile(file)) === expected) continue;
         await rm(file, { force: true });
         await rm(receipt, { force: true });
       }
       if (offline) continue;
       tag ??= engineRelease(base);
+      expected ??= pinnedDigest("engines", tag, name, pins);
       const timeoutMs = optional ? 15_000 : 60_000;
       if (!metadata) {
         const signal = AbortSignal.timeout(timeoutMs);
@@ -41,15 +45,15 @@ export async function fetchEngines({ optional, env = process.env, fetcher = fetc
         metadata = await release.json();
       }
       const entry = metadata.assets.find(value => value.name === name);
-      if (!entry?.digest?.match(/^sha256:[0-9a-f]{64}$/)) throw new Error("matching verified binary unavailable");
+      if (!entry?.digest?.match(/^sha256:[0-9a-f]{64}$/) || entry.digest !== expected) throw new Error("matching verified binary unavailable");
       const response = await fetchNativeAsset(fetcher, entry.browser_download_url, timeoutMs);
       if (!response.ok) throw new Error("asset unavailable");
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (checksum(bytes) !== entry.digest) throw new Error("invalid checksum");
+      if (checksum(bytes) !== expected) throw new Error("invalid checksum");
       await mkdir(cache, { recursive: true });
       await writeFile(temporary, bytes, { flag: "wx" });
       if (engine.kind === "binary" && process.platform !== "win32") await chmod(temporary, 0o755);
-      await writeFile(receipt, tag + " " + entry.digest);
+      await writeFile(receipt, tag + " " + expected);
       await rename(temporary, file);
     } catch (error) {
       await rm(temporary, { force: true });

@@ -69,22 +69,34 @@ const read = (location, path) => /^https?:\/\//.test(location) ? download(locati
 // not written, so a page that answered with an error can never become the license.
 const LICENSE = /^\d+-\d+-[A-Za-z0-9+/=]+-[A-Za-z0-9+/=]+-\d+$/;
 const KEY = /^[A-Za-z0-9+/=]+$/;
+const HOSTNAME = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?|\*)$/;
 
-function parse(text, from, needsKey) {
+export function parse(text, from, needsKey) {
   const constant = (name) => text.match(new RegExp(`export const ${name}\\s*=\\s*"([^"]+)"`))?.[1];
   const license = constant("UNIVER_LICENSE");
   const key = constant("UNIVER_LICENSE_KEY");
   if (!license || !LICENSE.test(license)) throw new Error(`${from} holds no UNIVER_LICENSE in the form of a Univer license.`);
   if (needsKey && (!key || !KEY.test(key))) throw new Error(`${from} holds no UNIVER_LICENSE_KEY.`);
+  const domainMatch = text.match(/Authorized domains: (.+?)\.\s*$/m);
+  const domainCount = (text.match(/Authorized domains:/g) ?? []).length;
+  if (domainCount > 1 || (domainCount === 1 && !domainMatch)) {
+    throw new Error(`${from} has invalid Authorized domains; expected one comma/space separated list of hostnames.`);
+  }
+  const rawDomains = domainMatch?.[1];
+  const domains = rawDomains?.split(/[\s,]+/);
+  if (domains?.some(domain => !HOSTNAME.test(domain))) {
+    throw new Error(`${from} has invalid Authorized domains; expected a comma/space separated list of hostnames.`);
+  }
   return {
     license, key,
     issued: text.match(/Issued ([0-9T:Z-]+)/)?.[1],
     expires: text.match(/expires ([0-9T:Z-]+)/)?.[1],
-    domains: text.match(/Authorized domains: (.+?)\.\s*$/m)?.[1],
+    domains: domains?.join(", "),
   };
 }
 
-function module(subject, { license, key, issued, expires, domains }) {
+export function module(subject, { license, key, issued, expires, domains }) {
+  const safeDomains = domains?.replaceAll("*/", "* /").replaceAll("/*", "/ *");
   const lines = [
     "// Written by `pnpm license:sync`; do not edit by hand.",
     "/**",
@@ -92,7 +104,7 @@ function module(subject, { license, key, issued, expires, domains }) {
     " * It comes with the repository by permission of dream-num, as it does with univer-workspace",
     " * (docs/decisions/0007-development-license.md). It is not the license of this repository's source.",
     issued || expires ? ` * ${[issued && `Issued ${issued}`, expires && `expires ${expires}`].filter(Boolean).join("; ")}. It rotates every 90 days.` : undefined,
-    domains ? ` * Authorized domains: ${domains}.` : undefined,
+    domains ? ` * Authorized domains: ${safeDomains}.` : undefined,
     " */",
     "export const UNIVER_LICENSE =",
     `  "${license}";`,
@@ -101,29 +113,31 @@ function module(subject, { license, key, issued, expires, domains }) {
   return `${lines.filter((line) => line !== undefined).join("\n")}\n`;
 }
 
-const webSource = option("--from") ?? `${RAW}/${LICENSE_PATH}`;
-const serverSource = option("--server-from") ?? `${RAW}/${SERVER_LICENSE_PATH}`;
-// Both are read before either is written, so the two files are always from the same rotation.
-const web = parse(await read(webSource, LICENSE_PATH), webSource, false);
-const server = parse(await read(serverSource, SERVER_LICENSE_PATH), serverSource, true);
-await writeFile(here("platform/core/src/license.ts"), module("The Univer runtime development license for the editors in a browser.", { ...web, key: undefined }));
-await writeFile(here("platform/server-core/src/license.ts"), module("The Univer development license pair that the server-side Collaboration and Exchange SDKs verify.", server));
+if (import.meta.main) {
+  const webSource = option("--from") ?? `${RAW}/${LICENSE_PATH}`;
+  const serverSource = option("--server-from") ?? `${RAW}/${SERVER_LICENSE_PATH}`;
+  // Both are read before either is written, so the two files are always from the same rotation.
+  const web = parse(await read(webSource, LICENSE_PATH), webSource, false);
+  const server = parse(await read(serverSource, SERVER_LICENSE_PATH), serverSource, true);
+  await writeFile(here("platform/core/src/license.ts"), module("The Univer runtime development license for the editors in a browser.", { ...web, key: undefined }));
+  await writeFile(here("platform/server-core/src/license.ts"), module("The Univer development license pair that the server-side Collaboration and Exchange SDKs verify.", server));
 
-// This script used to write the license into .env.local. Left there, those lines would go on overriding
-// the license in the repository after it has rotated, so they are taken out. Everything else stays.
-const MARKER = "# Univer license:";
-let moved = "";
-try {
-  const local = await readFile(here(".env.local"), "utf8");
-  if (local.split("\n").some((line) => line.startsWith(MARKER))) {
-    const kept = local.split("\n").filter((line) => !line.startsWith(MARKER) && !/^(VITE_UNIVER_LICENSE|UNIVER_LICENSE|UNIVER_LICENSE_KEY)=/.test(line));
-    await writeFile(here(".env.local"), `${kept.join("\n").trimEnd()}\n`);
-    moved = " The copy an earlier version of this script wrote to .env.local was removed; restart the dev server.";
+  // This script used to write the license into .env.local. Left there, those lines would go on overriding
+  // the license in the repository after it has rotated, so they are taken out. Everything else stays.
+  const MARKER = "# Univer license:";
+  let moved = "";
+  try {
+    const local = await readFile(here(".env.local"), "utf8");
+    if (local.split("\n").some((line) => line.startsWith(MARKER))) {
+      const kept = local.split("\n").filter((line) => !line.startsWith(MARKER) && !/^(VITE_UNIVER_LICENSE|UNIVER_LICENSE|UNIVER_LICENSE_KEY)=/.test(line));
+      await writeFile(here(".env.local"), `${kept.join("\n").trimEnd()}\n`);
+      moved = " The copy an earlier version of this script wrote to .env.local was removed; restart the dev server.";
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
   }
-} catch (error) {
-  if (error.code !== "ENOENT") throw error;
-}
 
-console.log("Wrote the Univer development license to platform/core/src/license.ts and platform/server-core/src/license.ts" +
-  ` (${[web.expires && `expires ${web.expires}`, web.domains && `domains ${web.domains}`].filter(Boolean).join(", ") || "no dates given"}).` +
-  ` Commit both files.${moved}`);
+  console.log("Wrote the Univer development license to platform/core/src/license.ts and platform/server-core/src/license.ts" +
+    ` (${[web.expires && `expires ${web.expires}`, web.domains && `domains ${web.domains}`].filter(Boolean).join(", ") || "no dates given"}).` +
+    ` Commit both files.${moved}`);
+}

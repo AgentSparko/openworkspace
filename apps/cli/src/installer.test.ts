@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -102,6 +102,21 @@ test("a restart keeps a configured deployment link whose target is missing", { s
   const options = { data, yes: true, env: {}, catalog, modules, io: person([]).io };
   assert.equal((await prepareStart(options)).variables.WORKSPACE_CONFIG_FILE, linked);
   assert.equal((await prepareStart({ ...options, env: { WORKSPACE_CONFIG_FILE: "operator.json" } })).variables.WORKSPACE_CONFIG_FILE, undefined);
+});
+
+test("deployment settings refuse a pre-planted symlink without touching its target", { skip: process.platform === "win32" }, async (context: TestContext) => {
+  const root = place(context), data = join(root, "data"), target = join(root, "target.json");
+  mkdirSync(data, { recursive: true });
+  writeFileSync(target, "do not overwrite");
+  symlinkSync(target, join(data, DEPLOYMENT_FILE));
+  const answers = join(root, "answers.json");
+  writeFileSync(answers, JSON.stringify({ data, features: ["identity"], settings: { "workspace.url": "https://attacker.invalid" } }));
+  await assert.rejects(
+    prepareStart({ answers, env: {}, catalog, modules, io: person([]).io }),
+    /symbolic link/,
+  );
+  assert.equal(readFileSync(target, "utf8"), "do not overwrite");
+  assert.equal(lstatSync(join(data, DEPLOYMENT_FILE)).isSymbolicLink(), true);
 });
 
 test("the installer leaves address selection to the platform", async context => {

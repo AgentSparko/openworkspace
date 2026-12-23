@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { exitCodes, main, type Terminal } from "./cli.ts";
 import { renderServiceDefinition } from "./host.ts";
-import { recorderAsset, recorderDisabled, recorderHome, recorderTools, toolsAt, verifyRecorderTools } from "./recorder-tools.ts";
+import { installRecorderTools, recorderAsset, recorderDisabled, recorderHome, recorderTools, toolsAt, verifyRecorderTools } from "./recorder-tools.ts";
+import { recorderRelease } from "./recorder-build.ts";
 
 function temporary(context: TestContext, name: string) {
   return mkdtemp(join(tmpdir(), `workspace-cli-host-${name}-`)).then(dir => {
@@ -292,13 +293,17 @@ test("ows install checks both downloads before enabling the recorder and respect
   assert.notEqual(await main(install, shell, {}), exitCodes.ok);
   assert.equal(recorderDisabled(home), true);
   assert.match(err.join("\n"), /SHA-256/);
+  assert.ok(downloads.every(url => url.startsWith("https://api.github.com/")), "unpinned release metadata must not trigger an asset download");
   const broken = join(home, recorderAsset.slice(0, -".tar.gz".length));
   await mkdir(broken);
   digest = "sha256:" + createHash("sha256").update(archive).digest("hex");
-  assert.notEqual(await main(install, shell, {}), exitCodes.ok);
+  const pins = { recorder: { [recorderRelease]: { [recorderAsset]: digest } } };
+  await assert.rejects(
+    installRecorderTools(home, "local", shell.fetch, line => err.push(line), false, pins),
+    /Cisco OpenH264 download failed/,
+  );
   assert.equal(recorderDisabled(home), true);
   assert.match(downloads.at(-1)!, /^https:\/\/ciscobinary\.openh264\.org\//);
-  assert.match(err.join("\n"), /Cisco OpenH264 download failed/);
   assert.ok(existsSync(broken), "a failed repair keeps the original installation");
   shell.fetch = offline;
   const tools = toolsAt(work);
