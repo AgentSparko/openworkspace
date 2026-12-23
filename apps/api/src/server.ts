@@ -1056,14 +1056,16 @@ export async function compose(config: Config, available: ServerModule[] = instal
   // Keep the content hostname reserved even when this installation omits the Sites module.
   const contentOrigin = definitions.some(({ key }) => key === "sites.origin")
     ? await configuration.value<string>("sites.origin") : config.variables.WORKSPACE_SITES_ORIGIN;
-  let contentHostname: string | undefined;
+  let contentHost: string | undefined;
   if (contentOrigin) {
-    try { contentHostname = new URL(contentOrigin).hostname; }
+    try { contentHost = new URL(contentOrigin).host; }
     catch { await database.close(); throw new SettingError("WORKSPACE_SITES_ORIGIN must be a URL."); }
   }
   const isContentHost = (host?: string) => {
-    if (!host || !contentHostname) return false;
-    try { return new URL(`http://${host}`).hostname === contentHostname; } catch { return false; }
+    if (!host || !contentHost || host.includes("@")) return false;
+    // Compare the complete authority: URL parsing would discard userinfo and accept arbitrary ports.
+    // Hostnames are case-insensitive; only the port explicitly present in the content origin is allowed.
+    return host.toLowerCase() === contentHost.toLowerCase();
   };
   app.addHook("onSend", async (request, reply) => {
     const path = request.url.split("?", 1)[0];

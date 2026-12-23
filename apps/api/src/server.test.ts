@@ -274,6 +274,27 @@ test("whatever runs the server asks whether it lives and is ready, without signi
   assert.match(String(live.headers["x-request-id"]), /^[0-9a-f-]{36}$/);
 });
 
+test("the content host accepts only the configured hostname and port", async (context) => {
+  const server = await compose(settings({
+    WORKSPACE_MODULES: "none", WORKSPACE_WORKER: "off", WORKSPACE_SITES_ORIGIN: "http://sites.example",
+  }));
+  context.after(() => server.close());
+  const request = (host: string) => server.app.inject({
+    method: "GET", url: "/workspace-api/health/live", headers: { host },
+  });
+
+  for (const host of ["sites.example", "SITES.EXAMPLE"]) {
+    const response = await request(host);
+    assert.equal(response.statusCode, 404, host);
+    assert.equal(response.headers["x-frame-options"], undefined, host);
+  }
+  for (const host of ["attacker@sites.example", "sites.example:4999"]) {
+    const response = await request(host);
+    assert.equal(response.statusCode, 200, host);
+    assert.equal(response.headers["x-frame-options"], "DENY", host);
+  }
+});
+
 test("the module list says which events each module declares", async (context) => {
   const listed = [...shipped, localAgents].map(({ manifest }) => ({ id: manifest.id, events: (manifest.events ?? []).map((event) => event.type) }));
   const server = await compose(settings({ WORKSPACE_MODULES: "none" }));
