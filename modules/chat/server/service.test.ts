@@ -1523,6 +1523,29 @@ test("CHAT-040, CHAT-155: deferred cards follow the current reader, room, timeli
   assert.deepEqual(await batch("ada"), []);
 });
 
+test("chat file grants enforce Drive sharing and grantable roles", async () => {
+  const setup = chatFor(homeserver.url);
+  const { call, drive } = setup;
+  const room = await space(setup, ["grace"]);
+  drive.add("shared", "ada", "Shared", ["grace"]);
+  drive.add("roles", "ada", "Roles");
+  drive.documents.grantable = async () => ["viewer"];
+  const grant = (file: string, role: "viewer" | "commenter" | "editor", who = "ada") =>
+    call("chat.file.grant", { conversation: room.id, file, to: "conversation", role }, as(who));
+
+  // A member may share files in Chat, but not a Drive file they cannot share.
+  assert.equal(await refusal(grant("shared", "viewer", "grace")), "forbidden");
+  // Drive's grantable set, rather than Chat's role list, limits the role given.
+  assert.equal(await refusal(grant("roles", "editor")), "forbidden");
+  assert.equal(await drive.documents.allowed({ workspace: "acme", user: "grace" }, "roles", "read"), false);
+  // A role Drive does grant still works.
+  assert.deepEqual(await grant("roles", "viewer"), {
+    conversation: room.id,
+    granted: [{ file: "roles", to: `conversation:${room.id}` }],
+  });
+  assert.equal(await drive.documents.allowed({ workspace: "acme", user: "grace" }, "roles", "read"), true);
+});
+
 test("CAT-15, CAT-16, CAT-17 and CAT-32: files are cards resolved for each reader, granted to the conversation, uploaded into the sender's Drive", async () => {
   const setup = chatFor(homeserver.url);
   const { call, drive } = setup;

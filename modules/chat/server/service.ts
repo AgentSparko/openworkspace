@@ -4877,6 +4877,10 @@ export function createChat(deps: ChatDeps) {
       const caller = callerOf(context);
       const granted: { file: string; to: string }[] = [];
       for (const entry of checked.files) {
+        if (!entry.canShare) throw new WorkspaceError("forbidden", "You cannot share this file.");
+        if (entry.grantable && !entry.grantable.some((role) => role === input.role)) {
+          throw new WorkspaceError("forbidden", `You cannot grant ${input.role} access to this file.`);
+        }
         const resource = { workspace: context.workspace, type: "drive.file", id: entry.file.id };
         if (targetScope === "conversation") {
           // Changing an existing conversation grant strictly requires owner/manager rights (canManageAccess; CHAT-136).
